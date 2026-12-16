@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SongtoGuitar｜歌曲轉吉他譜</title>
+  <meta name="description" content="上傳歌曲，自動產生吉他和弦譜、和弦指法圖、Capo 建議與旋律 TAB。全部在瀏覽器中完成，不上傳檔案。">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎸</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1>🎸 SongtoGuitar <small>歌曲轉吉他譜</small></h1>
+      <p class="lead">上傳一首歌，自動辨識<strong>和弦</strong>、<strong>速度</strong>、<strong>調性</strong>，推薦最好彈的 <strong>Capo</strong> 位置，並產生和弦指法圖與旋律 TAB。<br>所有分析都在你的瀏覽器內完成，音檔不會上傳到任何伺服器。</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card" aria-labelledby="step1">
+      <h2 id="step1">1. 選擇歌曲</h2>
+      <div id="drop" class="drop" tabindex="0" role="button" aria-label="選擇或拖放音訊檔">
+        <div class="drop-icon">♫</div>
+        <div>把音檔拖到這裡，或<u>點一下選擇檔案</u></div>
+        <div class="hint">支援 mp3、wav、m4a、ogg、flac，以及含音軌的 mp4 影片</div>
+        <div id="file-name" class="file-name"></div>
+      </div>
+      <input id="file" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac" hidden>
+
+      <div class="options">
+        <label><input type="checkbox" id="opt-extended"> 辨識七和弦與掛留和弦（7、m7、maj7、sus4）</label>
+        <label><input type="checkbox" id="opt-melody" checked> 擷取旋律並產生 TAB（實驗功能）</label>
+      </div>
+      <button id="analyze" class="primary" disabled>開始轉譜</button>
+
+      <div id="progress" class="progress" hidden>
+        <div class="bar"><div id="progress-bar"></div></div>
+        <div id="progress-text" class="ptext"></div>
+      </div>
+      <div id="error" class="error" hidden></div>
+    </section>
+
+    <section id="results" hidden>
+      <section class="card">
+        <h2>2. 分析結果</h2>
+        <div class="summary">
+          <div><span>調性</span><b id="sum-key"></b></div>
+          <div><span>速度 BPM</span><b id="sum-bpm"></b></div>
+          <div><span>長度</span><b id="sum-dur"></b></div>
+          <div><span>調音</span><b id="sum-tuning"></b></div>
+          <div class="wide"><span>彈法</span><b id="sum-capo"></b></div>
+        </div>
+        <div class="controls">
+          <label>移調
+            <select id="transpose">
+              <option value="-6">-6</option><option value="-5">-5</option><option value="-4">-4</option>
+              <option value="-3">-3</option><option value="-2">-2</option><option value="-1">-1</option>
+              <option value="0" selected>原調</option>
+              <option value="1">+1</option><option value="2">+2</option><option value="3">+3</option>
+              <option value="4">+4</option><option value="5">+5</option><option value="6">+6</option>
+            </select>
+          </label>
+          <label>Capo <select id="capo"></select></label>
+          <button id="export">下載文字譜 (.txt)</button>
+          <button id="print">列印 / 存成 PDF</button>
+        </div>
+        <audio id="player" controls preload="auto"></audio>
+      </section>
+
+      <section class="card">
+        <div class="row-head">
+          <h2>和弦譜</h2>
+          <div class="toggles">
+            <label><input type="checkbox" id="follow" checked> 播放時自動捲動</label>
+            <label><input type="checkbox" id="edit-mode"> 編輯模式（點一拍修改和弦）</label>
+          </div>
+        </div>
+        <p class="hint">每格一拍、每列 4/4 拍一小節；「/」表示延續前一個和弦。點小節可從該處播放。顯示的是<strong>按法</strong>（已套用 Capo）。</p>
+        <div id="sheet" class="sheet"></div>
+      </section>
+
+      <section class="card">
+        <h2>使用到的和弦</h2>
+        <div id="diagrams" class="diagrams"></div>
+      </section>
+
+      <section class="card" id="tab-section" hidden>
+        <h2>旋律 TAB</h2>
+        <p class="hint">由主旋律音高自動換算成指板位置（十六分音符格、已套用 Capo 與移調），由上到下為 e B G D A E 弦。人聲或單一樂器清楚的錄音效果最好；混音完整的歌曲可能有誤，請當作參考。</p>
+        <pre id="tab" class="tab"></pre>
+      </section>
+    </section>
+
+    <section class="card about">
+      <h2>運作原理與限制</h2>
+      <ul>
+        <li><b>和弦</b>：把聲音轉成 12 個音級的「色度」特徵，每一拍和大三／小三（可加七和弦、sus4）樣板比對，再用 Viterbi 演算法平滑，避免和弦亂跳。</li>
+        <li><b>節拍</b>：從起音強度估計速度，再用動態規劃追蹤拍點；強拍位置依和弦變換點推定（假設 4/4 拍）。</li>
+        <li><b>調性</b>：Krumhansl–Schmuckler 調性輪廓比對，並自動校正非 A440 的調音。</li>
+        <li><b>Capo</b>：計算每個 Capo 位置下需要的橫按和弦比例，推薦最好彈的位置。</li>
+        <li><b>旋律</b>：YIN 音高偵測 → 切音符 → 對齊十六分音符 → 以「手的把位」動態規劃找出最少換把的指板位置。</li>
+        <li>自動轉譜無法 100% 正確：轉位和弦、複雜和聲、變拍號、強烈失真的音色都可能誤判。開啟編輯模式即可手動修正。</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="wrap foot">SongtoGuitar · 開放原始碼 · 自動產生的譜僅供練習參考</footer>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
