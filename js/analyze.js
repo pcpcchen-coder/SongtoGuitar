@@ -361,7 +361,7 @@ export function analyzeSong(samples, sr, options = {}, onProgress = () => {}) {
     const mn = Math.min(...b.chroma);
     for (let k = 0; k < 12; k++) dist[k] += (b.chroma[k] - mn) * b.energy;
   }
-  const key = detectKey(dist);
+  const key = detectKey(dist, beatChords.map((b) => b.chord));
 
   let notes = [];
   if (melody) {

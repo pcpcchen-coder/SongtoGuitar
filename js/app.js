@@ -10,6 +10,7 @@ import {
   HARMONICA_TYPES, bestOctaveShift, buildJianpu, harmonicaBase, harmonicaKeyName, holeMapper,
   jianpuDegree, jianpuTonic, referenceTonic, renderJianpuText, suggestHarmonicaKey, unitShape,
 } from './harmonica.js';
+import { DEMO_CHORDS, DEMO_TITLE, synthDemoSong } from './demo.js';
 
 const ANALYSIS_SR = 22050;
 const $ = (sel) => document.querySelector(sel);
@@ -41,6 +42,7 @@ fileInput.addEventListener('change', () => { if (fileInput.files[0]) setFile(fil
 
 function setFile(file) {
   state.file = file;
+  state.isDemo = false;
   state.title = file.name.replace(/\.[^.]+$/, '');
   $('#file-name').textContent = `${file.name}（${(file.size / 1048576).toFixed(1)} MB）`;
   $('#analyze').disabled = false;
@@ -54,6 +56,29 @@ function setPlayerSource(blob) {
 }
 
 $('#analyze').addEventListener('click', run);
+
+// ---------- 範例歌曲 ----------
+$('#demo-answer').textContent = `| ${DEMO_CHORDS.map((bar) => bar.map(([name]) => name).join(' ')).join(' | ')} |`;
+$('#demo').addEventListener('click', async () => {
+  const btn = $('#demo');
+  btn.disabled = true;
+  $('#analyze').disabled = true;
+  try {
+    setProgress(0.03, '合成範例歌曲…');
+    await new Promise((r) => setTimeout(r, 30)); // 讓進度條先畫出來
+    const { samples } = synthDemoSong({ sampleRate: ANALYSIS_SR });
+    const file = new File([encodeWav(samples, ANALYSIS_SR)], `${DEMO_TITLE}.wav`, { type: 'audio/wav' });
+    setFile(file);
+    state.isDemo = true;
+    state.title = DEMO_TITLE;
+    $('#opt-melody').checked = true; // 範例有清楚的主旋律，順便展示 TAB 與口琴簡譜
+    $('#download-rec').hidden = true;
+    await analyzeSamples(samples);
+  } finally {
+    btn.disabled = false;
+    $('#analyze').disabled = !state.file;
+  }
+});
 
 function setProgress(p, stage) {
   $('#progress').hidden = false;
@@ -115,7 +140,7 @@ async function run() {
       showError(`無法解碼：${err.message || err}。請確認檔案是瀏覽器支援的音訊格式（mp3 / wav / m4a / ogg / flac）。`);
       return;
     }
-    state.title = state.file.name.replace(/\.[^.]+$/, '');
+    state.title = state.isDemo ? DEMO_TITLE : state.file.name.replace(/\.[^.]+$/, '');
     $('#download-rec').hidden = true;
     await analyzeSamples(samples);
   } finally {
@@ -151,6 +176,7 @@ async function analyzeSamples(samples) {
     $('#transpose').value = '0';
     $('#progress').hidden = true;
     $('#results').hidden = false;
+    $('#demo-tips').hidden = !state.isDemo;
     renderAll();
     $('#results').scrollIntoView({ behavior: 'smooth' });
   } catch (err) {
@@ -497,7 +523,9 @@ function exportText() {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `${title}-吉他譜.txt`;
+  document.body.appendChild(a); // 部分瀏覽器（Firefox、部分 Chromium）要放進頁面才會套用檔名
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
@@ -755,6 +783,7 @@ async function stopLive() {
   state.title = `即時聆聽-${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}-${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}`;
   const wav = new Blob([encodeWav(samples, ANALYSIS_SR)], { type: 'audio/wav' });
   state.recording = wav;
+  state.isDemo = false;
   setPlayerSource(wav);
   $('#download-rec').hidden = false;
   $('#live-start').disabled = true;
@@ -773,7 +802,9 @@ $('#download-rec').addEventListener('click', () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(state.recording);
   a.download = `${state.title}.wav`;
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
