@@ -3,7 +3,7 @@ import {
   analyzeSong, buildMeasures, chordCandidates, normalizeSettings, rerecognize,
   BEATS_PER_MEASURE, DEFAULT_SETTINGS, PRESETS, SLOTS_PER_BEAT,
 } from './analyze.js';
-import { CHORD_TYPES, chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
+import { CHORD_TYPES, CHORD_TYPE_ORDER, chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
 import { chordDiagramSVG, chordShape, mapToFretboard, renderTabText, suggestCapo } from './guitar.js';
 import { LiveChordTracker, StreamResampler, encodeWav } from './live.js';
 
@@ -675,7 +675,7 @@ $('#edit-dialog').addEventListener('close', () => {
     parsed = parseChord(text);
   } catch {
     $('#edit-error').hidden = false;
-    $('#edit-error').textContent = `看不懂「${text}」。支援：${Object.values(CHORD_TYPES).map((t) => `C${t.suffix}`).join('、')}（根音可加 # 或 b），或 N.C.`;
+    $('#edit-error').textContent = `看不懂「${text}」。支援：${CHORD_TYPE_ORDER.map((t) => `C${CHORD_TYPES[t].suffix}`).join('、')}（根音可加 # 或 b），或 N.C.`;
     $('#edit-dialog').showModal();
     return;
   }
@@ -732,7 +732,8 @@ function buildSettingsUI() {
   sel.appendChild(custom);
   const box = $('#set-types');
   box.innerHTML = '';
-  for (const [t, info] of Object.entries(CHORD_TYPES)) {
+  for (const t of CHORD_TYPE_ORDER) {
+    const info = CHORD_TYPES[t];
     const l = document.createElement('label');
     l.innerHTML = `<input type="checkbox" value="${t}"> ${TYPE_EXAMPLES[t]}<small>（${info.label}）</small>`;
     box.appendChild(l);
@@ -748,7 +749,7 @@ function syncSettingsUI() {
     $(`#${sl.out}`).textContent = sl.fmt(st[sl.key]);
   }
   const preset = presetMatching(st);
-  const typeNames = Object.keys(CHORD_TYPES).filter((t) => st.types.includes(t))
+  const typeNames = CHORD_TYPE_ORDER.filter((t) => st.types.includes(t))
     .map((t) => (t === 'maj' ? '大三' : t === 'min' ? '小三' : CHORD_TYPES[t].suffix));
   $('#settings-summary').textContent = `目前：${preset ? PRESETS[preset].label : '自訂'}・${typeNames.join(' ')}`;
 }

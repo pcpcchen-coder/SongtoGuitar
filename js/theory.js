@@ -16,6 +16,9 @@ export const CHORD_TYPES = {
   add9: { suffix: 'add9', intervals: [0, 4, 7, 14], label: '加九' },
 };
 
+// 介面顯示順序（物件的數字鍵 '7' 會被 JS 排到最前面，所以另外列出順序）
+export const CHORD_TYPE_ORDER = ['maj', 'min', '7', 'm7', 'maj7', 'sus4', 'sus2', 'add9'];
+
 export const BASIC_VOCAB = ['maj', 'min'];
 export const EXTENDED_VOCAB = ['maj', 'min', '7', 'm7', 'maj7', 'sus4', 'sus2', 'add9'];
 
