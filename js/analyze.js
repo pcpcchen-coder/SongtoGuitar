@@ -90,7 +90,7 @@ export function buildBeatGrid(beatTimes, beatPeriod, duration) {
   return grid;
 }
 
-function chordTemplates(vocab) {
+export function chordTemplates(vocab) {
   const list = [];
   for (const type of vocab) {
     const iv = CHORD_TYPES[type].intervals;
@@ -110,6 +110,28 @@ function chordTemplates(vocab) {
 }
 
 /**
+ * 以色度（去底噪、正規化）與和弦樣板的餘弦相似度，加上低音根音加權，為每個樣板打分。
+ * 結果寫入 out（長度至少為 templates.length）並回傳。
+ */
+export function scoreTemplates(chroma, bass, templates, bassWeight = 0.12, out = new Float64Array(templates.length)) {
+  let mn = Infinity;
+  for (let k = 0; k < 12; k++) mn = Math.min(mn, chroma[k]);
+  const c = new Float64Array(12);
+  let norm = 0;
+  for (let k = 0; k < 12; k++) { c[k] = chroma[k] - mn; norm += c[k] * c[k]; }
+  norm = Math.sqrt(norm) || 1;
+  let bmn = Infinity; let bmx = 0;
+  for (let k = 0; k < 12; k++) { bmn = Math.min(bmn, bass[k]); bmx = Math.max(bmx, bass[k]); }
+  const brange = bmx - bmn || 1;
+  templates.forEach((t, i) => {
+    let dot = 0;
+    for (let k = 0; k < 12; k++) dot += (c[k] / norm) * t.v[k];
+    out[i] = dot - t.penalty + bassWeight * ((bass[t.chord.root] - bmn) / brange);
+  });
+  return out;
+}
+
+/**
  * 對每一拍的色度向量做和弦辨識，再用 Viterbi 平滑，避免和弦頻繁亂跳。
  * beats: [{ chroma:[12], bass:[12], energy }]
  */
@@ -121,20 +143,7 @@ export function recognizeChords(beats, { vocab = BASIC_VOCAB, switchPenalty = 0.
   const emissions = beats.map((b) => {
     const em = new Float64Array(S);
     const silent = b.energy < loud * 0.12 || b.energy < 1e-4;
-    let mn = Infinity;
-    for (let k = 0; k < 12; k++) mn = Math.min(mn, b.chroma[k]);
-    const c = new Float64Array(12);
-    let norm = 0;
-    for (let k = 0; k < 12; k++) { c[k] = b.chroma[k] - mn; norm += c[k] * c[k]; }
-    norm = Math.sqrt(norm) || 1;
-    let bmn = Infinity; let bmx = 0;
-    for (let k = 0; k < 12; k++) { bmn = Math.min(bmn, b.bass[k]); bmx = Math.max(bmx, b.bass[k]); }
-    const brange = bmx - bmn || 1;
-    templates.forEach((t, i) => {
-      let dot = 0;
-      for (let k = 0; k < 12; k++) dot += (c[k] / norm) * t.v[k];
-      em[i] = dot - t.penalty + bassWeight * ((b.bass[t.chord.root] - bmn) / brange);
-    });
+    scoreTemplates(b.chroma, b.bass, templates, bassWeight, em);
     em[S - 1] = silent ? 2 : 0.25;
     return em;
   });

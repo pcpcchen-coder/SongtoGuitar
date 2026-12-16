@@ -12,26 +12,70 @@
   <header class="top">
     <div class="wrap">
       <h1>🎸 SongtoGuitar <small>歌曲轉吉他譜</small></h1>
-      <p class="lead">上傳一首歌，自動辨識<strong>和弦</strong>、<strong>速度</strong>、<strong>調性</strong>，推薦最好彈的 <strong>Capo</strong> 位置，並產生和弦指法圖與旋律 TAB。<br>所有分析都在你的瀏覽器內完成，音檔不會上傳到任何伺服器。</p>
+      <p class="lead">上傳一首歌，或讓它<strong>邊聽邊扒譜</strong>，自動辨識<strong>和弦</strong>、<strong>速度</strong>、<strong>調性</strong>，推薦最好彈的 <strong>Capo</strong> 位置，並產生和弦指法圖與旋律 TAB。<br>所有分析都在你的瀏覽器內完成，音檔不會上傳到任何伺服器。</p>
     </div>
   </header>
 
   <main class="wrap">
     <section class="card" aria-labelledby="step1">
       <h2 id="step1">1. 選擇歌曲</h2>
-      <div id="drop" class="drop" tabindex="0" role="button" aria-label="選擇或拖放音訊檔">
-        <div class="drop-icon">♫</div>
-        <div>把音檔拖到這裡，或<u>點一下選擇檔案</u></div>
-        <div class="hint">支援 mp3、wav、m4a、ogg、flac，以及含音軌的 mp4 影片</div>
-        <div id="file-name" class="file-name"></div>
+      <div class="mode-tabs" role="tablist" aria-label="輸入方式">
+        <button role="tab" id="tab-file" aria-selected="true" aria-controls="panel-file">📁 上傳音檔</button>
+        <button role="tab" id="tab-live" aria-selected="false" aria-controls="panel-live">🎧 邊聽邊扒譜</button>
       </div>
-      <input id="file" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac" hidden>
+
+      <div id="panel-file" role="tabpanel" aria-labelledby="tab-file">
+        <div id="drop" class="drop" tabindex="0" role="button" aria-label="選擇或拖放音訊檔">
+          <div class="drop-icon">♫</div>
+          <div>把音檔拖到這裡，或<u>點一下選擇檔案</u></div>
+          <div class="hint">支援 mp3、wav、m4a、ogg、flac，以及含音軌的 mp4 影片</div>
+          <div id="file-name" class="file-name"></div>
+        </div>
+        <input id="file" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac" hidden>
+      </div>
+
+      <div id="panel-live" role="tabpanel" aria-labelledby="tab-live" hidden>
+        <p class="hint">沒有音檔也可以：讓工具「聽」正在播放的歌，<strong>即時顯示和弦</strong>；按停止後，會用錄下來的聲音產生完整的和弦譜、Capo 建議與 TAB。</p>
+        <div class="sources">
+          <label class="source"><input type="radio" name="src" value="mic" checked>
+            <b>🎤 麥克風</b><span>用手機或喇叭播放歌曲、或現場彈唱，讓裝置收音（戴耳機時收不到）</span></label>
+          <label class="source" id="source-tab"><input type="radio" name="src" value="tab">
+            <b>🖥️ 分頁 / 系統音訊</b><span>電腦版 Chrome、Edge：選擇正在播放 YouTube、Spotify 網頁版的分頁，並勾選「分享分頁音訊」，音質最好</span></label>
+        </div>
+        <div id="live-view" class="live-view" hidden>
+          <div class="live-now">
+            <div>
+              <div class="live-label">現在的和弦</div>
+              <div id="live-chord" class="live-chord">—</div>
+              <div id="live-sound" class="live-sound"></div>
+            </div>
+            <div id="live-diagram" class="live-diagram"></div>
+            <div class="live-meta">
+              <div><span class="live-label">已聆聽</span> <b id="live-time">0:00</b></div>
+              <div class="meter" title="輸入音量"><div id="live-level"></div></div>
+              <div id="live-hint" class="hint"></div>
+            </div>
+          </div>
+          <div class="live-label">和弦進行（即時）</div>
+          <div id="live-timeline" class="live-timeline"></div>
+        </div>
+      </div>
 
       <div class="options">
         <label><input type="checkbox" id="opt-extended"> 辨識七和弦與掛留和弦（7、m7、maj7、sus4）</label>
         <label><input type="checkbox" id="opt-melody" checked> 擷取旋律並產生 TAB（實驗功能）</label>
       </div>
-      <button id="analyze" class="primary" disabled>開始轉譜</button>
+      <div class="actions">
+        <button id="analyze" class="primary" disabled>開始轉譜</button>
+        <button id="live-start" class="primary" hidden>● 開始聆聽</button>
+        <button id="live-stop" hidden>■ 停止並產生完整譜</button>
+        <label id="live-capo-wrap" hidden>即時顯示 Capo
+          <select id="live-capo">
+            <option value="0">不夾</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+            <option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option>
+          </select>
+        </label>
+      </div>
 
       <div id="progress" class="progress" hidden>
         <div class="bar"><div id="progress-bar"></div></div>
@@ -63,6 +107,7 @@
           <label>Capo <select id="capo"></select></label>
           <button id="export">下載文字譜 (.txt)</button>
           <button id="print">列印 / 存成 PDF</button>
+          <button id="download-rec" hidden>下載錄音 (.wav)</button>
         </div>
         <audio id="player" controls preload="auto"></audio>
       </section>
@@ -98,6 +143,7 @@
         <li><b>節拍</b>：從起音強度估計速度，再用動態規劃追蹤拍點；強拍位置依和弦變換點推定（假設 4/4 拍）。</li>
         <li><b>調性</b>：Krumhansl–Schmuckler 調性輪廓比對，並自動校正非 A440 的調音。</li>
         <li><b>Capo</b>：計算每個 Capo 位置下需要的橫按和弦比例，推薦最好彈的位置。</li>
+        <li><b>邊聽邊扒譜</b>：從麥克風或分頁音訊即時擷取聲音，每約 0.1 秒更新一次色度並平滑，新和弦需穩定領先一小段時間才切換，避免閃爍；同時錄音，停止後再跑完整分析。</li>
         <li><b>旋律</b>：YIN 音高偵測 → 切音符 → 對齊十六分音符 → 以「手的把位」動態規劃找出最少換把的指板位置。</li>
         <li>自動轉譜無法 100% 正確：轉位和弦、複雜和聲、變拍號、強烈失真的音色都可能誤判。開啟編輯模式即可手動修正。</li>
       </ul>
