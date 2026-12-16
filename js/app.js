@@ -2,6 +2,7 @@
 import { analyzeSong, buildMeasures, BEATS_PER_MEASURE, SLOTS_PER_BEAT } from './analyze.js';
 import { chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
 import { chordDiagramSVG, chordShape, mapToFretboard, renderTabText, suggestCapo } from './guitar.js';
+import { LiveChordTracker, StreamResampler, encodeWav } from './live.js';
 
 const ANALYSIS_SR = 22050;
 const $ = (sel) => document.querySelector(sel);
@@ -14,6 +15,7 @@ const state = {
   capoOptions: [],
   editMode: false,
   objectUrl: null,
+  title: 'song',
 };
 
 // ---------- 檔案輸入 ----------
@@ -32,10 +34,15 @@ fileInput.addEventListener('change', () => { if (fileInput.files[0]) setFile(fil
 
 function setFile(file) {
   state.file = file;
+  state.title = file.name.replace(/\.[^.]+$/, '');
   $('#file-name').textContent = `${file.name}（${(file.size / 1048576).toFixed(1)} MB）`;
   $('#analyze').disabled = false;
+  setPlayerSource(file);
+}
+
+function setPlayerSource(blob) {
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
-  state.objectUrl = URL.createObjectURL(file);
+  state.objectUrl = URL.createObjectURL(blob);
   $('#player').src = state.objectUrl;
 }
 
@@ -92,10 +99,33 @@ async function run() {
   if (!state.file) return;
   const btn = $('#analyze');
   btn.disabled = true;
-  $('#error').hidden = true;
   try {
     setProgress(0.02, '解碼音訊…');
-    const samples = await decode(state.file);
+    let samples;
+    try {
+      samples = await decode(state.file);
+    } catch (err) {
+      showError(`無法解碼：${err.message || err}。請確認檔案是瀏覽器支援的音訊格式（mp3 / wav / m4a / ogg / flac）。`);
+      return;
+    }
+    state.title = state.file.name.replace(/\.[^.]+$/, '');
+    $('#download-rec').hidden = true;
+    await analyzeSamples(samples);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showError(msg) {
+  $('#progress').hidden = true;
+  $('#error').hidden = false;
+  $('#error').textContent = msg;
+}
+
+/** 對已解碼的 22.05 kHz 單聲道樣本做完整分析並呈現結果（上傳與即時模式共用）。 */
+async function analyzeSamples(samples) {
+  $('#error').hidden = true;
+  try {
     const options = { extended: $('#opt-extended').checked, melody: $('#opt-melody').checked };
     setProgress(0.1, '開始分析…');
     let result;
@@ -117,11 +147,7 @@ async function run() {
     $('#results').scrollIntoView({ behavior: 'smooth' });
   } catch (err) {
     console.error(err);
-    $('#progress').hidden = true;
-    $('#error').hidden = false;
-    $('#error').textContent = `分析失敗：${err.message || err}。請確認檔案是瀏覽器支援的音訊格式（mp3 / wav / m4a / ogg / flac）。`;
-  } finally {
-    btn.disabled = false;
+    showError(`分析失敗：${err.message || err}`);
   }
 }
 
@@ -315,7 +341,7 @@ function chordSheetText() {
 
 function exportText() {
   const r = state.result;
-  const title = state.file ? state.file.name.replace(/\.[^.]+$/, '') : 'song';
+  const title = state.title || 'song';
   const head = [
     title,
     `調性：${keyName(soundKey())}　速度：約 ${Math.round(r.bpm)} BPM　拍號：4/4`,
@@ -412,3 +438,203 @@ function tick() {
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
+
+// ---------- 模式切換 ----------
+function setMode(mode) {
+  const live = mode === 'live';
+  $('#tab-file').setAttribute('aria-selected', String(!live));
+  $('#tab-live').setAttribute('aria-selected', String(live));
+  $('#panel-file').hidden = live;
+  $('#panel-live').hidden = !live;
+  $('#analyze').hidden = live;
+  $('#live-start').hidden = !live || !!liveSession;
+  $('#live-stop').hidden = !live || !liveSession;
+  $('#live-capo-wrap').hidden = !live;
+}
+$('#tab-file').addEventListener('click', () => { if (!liveSession) setMode('file'); });
+$('#tab-live').addEventListener('click', () => setMode('live'));
+if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+  const el = $('#source-tab');
+  el.classList.add('disabled');
+  el.querySelector('input').disabled = true;
+  el.querySelector('span').textContent = '這個瀏覽器不支援分享分頁音訊（行動裝置請改用麥克風）';
+}
+
+// ---------- 邊聽邊扒譜 ----------
+const LIVE_MAX_SECONDS = 15 * 60;
+let liveSession = null;
+
+async function openStream(source) {
+  if (!navigator.mediaDevices) throw new Error('瀏覽器不允許取得音訊：請用 https 網址或 localhost 開啟本工具');
+  const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  if (source === 'mic') return navigator.mediaDevices.getUserMedia({ audio: raw });
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: raw, systemAudio: 'include' });
+  if (!stream.getAudioTracks().length) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error('沒有收到音訊：分享時請選擇播放音樂的分頁，並勾選「分享分頁音訊」');
+  }
+  return stream;
+}
+
+async function startLive() {
+  $('#error').hidden = true;
+  const source = document.querySelector('input[name=src]:checked').value;
+  let stream;
+  try {
+    stream = await openStream(source);
+  } catch (err) {
+    const denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+    showError(denied ? '沒有取得收音權限。請在瀏覽器網址列旁允許麥克風／螢幕分享後再試一次。' : `無法開始聆聽：${err.message || err}`);
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  await ctx.resume();
+  const src = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  // 先低通濾波再降取樣，避免高頻（鈸、齒音）疊頻進和弦頻段
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 9000;
+  src.connect(lp);
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  mute.connect(ctx.destination);
+
+  const session = {
+    stream, ctx, chunks: [], samples: 0, source,
+    resampler: new StreamResampler(ctx.sampleRate, ANALYSIS_SR),
+    tracker: new LiveChordTracker({
+      sampleRate: ANALYSIS_SR,
+      extended: $('#opt-extended').checked,
+      onChange: () => { session.dirty = true; },
+    }),
+    dirty: true,
+  };
+  const onAudio = (block) => {
+    if (liveSession !== session) return;
+    const y = session.resampler.process(block);
+    if (!y.length) return;
+    session.chunks.push(y);
+    session.samples += y.length;
+    session.tracker.push(y);
+    if (session.samples >= LIVE_MAX_SECONDS * ANALYSIS_SR) stopLive();
+  };
+  try {
+    await ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url));
+    const node = new AudioWorkletNode(ctx, 'capture-processor', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    node.port.onmessage = (e) => onAudio(e.data);
+    lp.connect(node);
+    node.connect(mute);
+    session.node = node;
+  } catch (err) {
+    // 不支援 AudioWorklet 的舊瀏覽器
+    console.warn('AudioWorklet 無法使用，改用 ScriptProcessor：', err);
+    const sp = ctx.createScriptProcessor(4096, 1, 1);
+    sp.onaudioprocess = (e) => onAudio(Float32Array.from(e.inputBuffer.getChannelData(0)));
+    lp.connect(sp);
+    sp.connect(mute);
+    session.node = sp;
+  }
+  stream.getAudioTracks()[0].addEventListener('ended', () => { if (liveSession === session) stopLive(); });
+
+  liveSession = session;
+  $('#live-view').hidden = false;
+  $('#live-timeline').innerHTML = '';
+  $('#live-chord').textContent = '…';
+  $('#live-sound').textContent = '';
+  $('#live-diagram').innerHTML = '';
+  $('#opt-extended').disabled = true;
+  $('#tab-file').disabled = true;
+  document.querySelectorAll('input[name=src]').forEach((r) => { r.disabled = true; });
+  setMode('live');
+  requestAnimationFrame(liveTick);
+}
+
+function liveShape(chord) {
+  return transposeChord(chord, -Number($('#live-capo').value));
+}
+
+function liveTick() {
+  const s = liveSession;
+  if (!s) return;
+  const t = s.tracker;
+  $('#live-time').textContent = fmtTime(s.samples / ANALYSIS_SR);
+  $('#live-level').style.width = `${Math.min(100, Math.sqrt(t.level) * 260)}%`;
+  $('#live-hint').textContent = t.level < t.silenceRms
+    ? (s.source === 'mic' ? '幾乎沒有聲音：請把喇叭靠近一點或調大音量' : '目前沒有聲音：請在分享的分頁播放音樂')
+    : '';
+  if (s.dirty) {
+    s.dirty = false;
+    renderLive(s);
+  }
+  requestAnimationFrame(liveTick);
+}
+
+function renderLive(s) {
+  const segs = s.tracker.segments;
+  const cur = segs[segs.length - 1];
+  if (cur) {
+    const capo = Number($('#live-capo').value);
+    const shape = liveShape(cur.chord);
+    $('#live-chord').textContent = chordName(shape);
+    $('#live-sound').textContent = cur.chord && capo ? `實際音高 ${chordName(cur.chord)}・Capo ${capo}` : '';
+    $('#live-diagram').innerHTML = cur.chord ? chordDiagramSVG(shape, { width: 96 }) : '';
+  }
+  // 只顯示最近 48 段，忽略極短的雜訊段
+  const box = $('#live-timeline');
+  box.innerHTML = '';
+  const shown = segs.filter((g, i) => i === segs.length - 1 || g.end - g.start >= 0.3).slice(-48);
+  for (const g of shown) {
+    const chip = document.createElement('span');
+    chip.className = `chip${g === cur ? ' now' : ''}${g.chord ? '' : ' nc'}`;
+    chip.innerHTML = `<b></b><small>${fmtTime(g.start)}</small>`;
+    chip.querySelector('b').textContent = chordName(liveShape(g.chord));
+    box.appendChild(chip);
+  }
+  box.scrollLeft = box.scrollWidth;
+}
+
+async function stopLive() {
+  const s = liveSession;
+  if (!s) return;
+  liveSession = null;
+  s.stream.getTracks().forEach((t) => t.stop());
+  try { s.node.disconnect(); } catch { /* 已中斷 */ }
+  s.ctx.close();
+  $('#opt-extended').disabled = false;
+  $('#tab-file').disabled = false;
+  document.querySelectorAll('input[name=src]').forEach((r) => { r.disabled = false; });
+  setMode('live');
+  const total = s.samples;
+  if (total < ANALYSIS_SR * 5) {
+    showError('聆聽時間太短（少於 5 秒），無法產生完整的譜。');
+    return;
+  }
+  const samples = new Float32Array(total);
+  let p = 0;
+  for (const c of s.chunks) { samples.set(c, p); p += c.length; }
+  const stamp = new Date();
+  state.title = `即時聆聽-${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}-${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}`;
+  const wav = new Blob([encodeWav(samples, ANALYSIS_SR)], { type: 'audio/wav' });
+  state.recording = wav;
+  setPlayerSource(wav);
+  $('#download-rec').hidden = false;
+  $('#live-start').disabled = true;
+  try {
+    await analyzeSamples(samples);
+  } finally {
+    $('#live-start').disabled = false;
+  }
+}
+
+$('#live-start').addEventListener('click', startLive);
+$('#live-stop').addEventListener('click', stopLive);
+$('#live-capo').addEventListener('change', () => { if (liveSession) renderLive(liveSession); });
+$('#download-rec').addEventListener('click', () => {
+  if (!state.recording) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(state.recording);
+  a.download = `${state.title}.wav`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
