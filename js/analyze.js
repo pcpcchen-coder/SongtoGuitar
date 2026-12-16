@@ -1,9 +1,11 @@
 // 歌曲分析主流程：調音 → 頻譜特徵 → 拍點 → 逐拍和弦 (Viterbi 平滑) → 強拍 → 調性 → 旋律音符。
 import { estimateTuning, spectralFeatures, yinPitchTrack, freqToMidi, highpass } from './dsp.js';
-import { BASIC_VOCAB, CHORD_TYPES, EXTENDED_VOCAB, detectKey, mod12 } from './theory.js';
+import { CHORD_TYPES, EXTENDED_VOCAB, detectKey, mod12 } from './theory.js';
 
 export const BEATS_PER_MEASURE = 4;
 export const SLOTS_PER_BEAT = 4; // 十六分音符
+// 色度的對數壓縮強度：太大會把弱泛音放大到和基音差不多，造成七和弦 / 掛留和弦誤判
+export const CHROMA_COMPRESS = 100;
 
 const median = (arr) => {
   if (!arr.length) return 0;
@@ -90,20 +92,58 @@ export function buildBeatGrid(beatTimes, beatPeriod, duration) {
   return grid;
 }
 
-export function chordTemplates(vocab) {
+/**
+ * 辨識參數（可在介面調整）：
+ *  types       要辨識的和弦種類
+ *  harmonics   泛音補償：樣板中每個和弦音也包含其泛音（0 = 不補償，越大越假設音色泛音豐富）
+ *  complexity  複雜和弦門檻：七和弦 / add9 / 掛留和弦要比三和弦明顯好多少才採用
+ *  switchPenalty 和弦換和弦的門檻（越大越穩定、越小越靈敏）
+ *  bassWeight  低音加權：最低音是根音時加分；是其他和弦內音時加一部分分數（轉位和弦）
+ */
+export const DEFAULT_SETTINGS = Object.freeze({
+  types: ['maj', 'min', '7', 'm7', 'maj7', 'sus4', 'sus2', 'add9'],
+  harmonics: 0.7,
+  complexity: 0.035,
+  switchPenalty: 0.09,
+  bassWeight: 0.12,
+});
+
+export const PRESETS = {
+  default: { label: '一般（預設）', ...DEFAULT_SETTINGS },
+  beginner: { label: '初學：只用大三 / 小三和弦', ...DEFAULT_SETTINGS, types: ['maj', 'min'] },
+  folk: { label: '民謠 / 流行彈唱', ...DEFAULT_SETTINGS, types: ['maj', 'min', '7', 'sus4', 'sus2', 'add9'], complexity: 0.045, switchPenalty: 0.11 },
+  ballad: { label: '抒情 / 爵士（七和弦多）', ...DEFAULT_SETTINGS, types: ['maj', 'min', '7', 'm7', 'maj7', 'add9'], complexity: 0.02, bassWeight: 0.14 },
+  rock: { label: '搖滾 / 失真音色', ...DEFAULT_SETTINGS, types: ['maj', 'min', 'sus4'], harmonics: 0.85, complexity: 0.06, switchPenalty: 0.12, bassWeight: 0.2 },
+};
+
+// 第 1～6 泛音相對於基音的半音數 → 音級位移：同度、八度、五度、八度、大三度、五度
+const HARMONIC_SHIFTS = [0, 0, 7, 0, 4, 7];
+
+export function normalizeSettings(settings = {}) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  if (!s.types || !s.types.length) s.types = ['maj', 'min'];
+  return s;
+}
+
+export function chordTemplates(settingsOrTypes = DEFAULT_SETTINGS) {
+  const st = Array.isArray(settingsOrTypes) ? normalizeSettings({ types: settingsOrTypes }) : normalizeSettings(settingsOrTypes);
   const list = [];
-  for (const type of vocab) {
+  for (const type of st.types) {
     const iv = CHORD_TYPES[type].intervals;
     for (let root = 0; root < 12; root++) {
       const v = new Float64Array(12);
-      iv.forEach((i, idx) => { v[mod12(root + i)] = idx === 3 ? 0.85 : idx === 0 ? 1.1 : 1; });
+      iv.forEach((i, idx) => {
+        const w = idx === 3 ? 0.85 : idx === 0 ? 1.1 : 1;
+        HARMONIC_SHIFTS.forEach((shift, h) => { v[mod12(root + i + shift)] += w * st.harmonics ** h; });
+      });
       let norm = 0;
       for (let k = 0; k < 12; k++) norm += v[k] * v[k];
       norm = Math.sqrt(norm);
       for (let k = 0; k < 12; k++) v[k] /= norm;
-      // 越複雜的和弦給一點懲罰，避免把三和弦誤判成七和弦
-      const penalty = type === 'maj' || type === 'min' ? 0 : type === 'sus4' ? 0.06 : 0.035;
-      list.push({ chord: { root, type }, v, penalty });
+      // 越複雜的和弦給越多懲罰，避免泛音讓三和弦被誤判成七和弦 / 掛留和弦
+      const penalty = type === 'maj' || type === 'min' ? 0 : type === 'sus4' || type === 'sus2' ? st.complexity * 1.4 : st.complexity;
+      const tones = iv.map((i) => mod12(root + i));
+      list.push({ chord: { root, type }, v, penalty, tones, bassWeight: st.bassWeight });
     }
   }
   return list;
@@ -113,7 +153,7 @@ export function chordTemplates(vocab) {
  * 以色度（去底噪、正規化）與和弦樣板的餘弦相似度，加上低音根音加權，為每個樣板打分。
  * 結果寫入 out（長度至少為 templates.length）並回傳。
  */
-export function scoreTemplates(chroma, bass, templates, bassWeight = 0.12, out = new Float64Array(templates.length)) {
+export function scoreTemplates(chroma, bass, templates, out = new Float64Array(templates.length)) {
   let mn = Infinity;
   for (let k = 0; k < 12; k++) mn = Math.min(mn, chroma[k]);
   const c = new Float64Array(12);
@@ -126,7 +166,11 @@ export function scoreTemplates(chroma, bass, templates, bassWeight = 0.12, out =
   templates.forEach((t, i) => {
     let dot = 0;
     for (let k = 0; k < 12; k++) dot += (c[k] / norm) * t.v[k];
-    out[i] = dot - t.penalty + bassWeight * ((bass[t.chord.root] - bmn) / brange);
+    // 低音：根音全額加分；其他和弦內音（轉位，如 D/A）給 60%
+    const nb = (pc) => (bass[pc] - bmn) / brange;
+    let bonus = nb(t.chord.root);
+    for (let j = 1; j < t.tones.length; j++) bonus = Math.max(bonus, 0.6 * nb(t.tones[j]));
+    out[i] = dot - t.penalty + t.bassWeight * bonus;
   });
   return out;
 }
@@ -135,32 +179,48 @@ export function scoreTemplates(chroma, bass, templates, bassWeight = 0.12, out =
  * 對每一拍的色度向量做和弦辨識，再用 Viterbi 平滑，避免和弦頻繁亂跳。
  * beats: [{ chroma:[12], bass:[12], energy }]
  */
-export function recognizeChords(beats, { vocab = BASIC_VOCAB, switchPenalty = 0.09, bassWeight = 0.12 } = {}) {
-  const templates = chordTemplates(vocab);
+// 拍位權重：小節第 1 拍最容易換和弦，第 3 拍次之，第 2、4 拍換和弦需要更多證據
+const METRIC_WEIGHT = [0.6, 1.6, 1.0, 1.6];
+const VARIANT_FACTOR = 2;
+
+/** downbeatOffset：已知的強拍位置（null = 未知，各拍一視同仁）。 */
+export function recognizeChords(beats, settings = {}, downbeatOffset = null) {
+  const st = normalizeSettings(settings);
+  const { switchPenalty } = st;
+  const templates = chordTemplates(st);
   const S = templates.length + 1; // 最後一個狀態 = N.C.（無和弦）
   const energies = beats.map((b) => b.energy);
   const loud = median(energies.filter((e) => e > 0)) || 0;
   const emissions = beats.map((b) => {
     const em = new Float64Array(S);
     const silent = b.energy < loud * 0.12 || b.energy < 1e-4;
-    scoreTemplates(b.chroma, b.bass, templates, bassWeight, em);
+    scoreTemplates(b.chroma, b.bass, templates, em);
     em[S - 1] = silent ? 2 : 0.25;
     return em;
   });
 
   const T = beats.length;
   if (!T) return [];
+  // 轉移成本：同和弦 0；換和弦 switchPenalty × 拍位權重；同根音的變體（C ↔ Cadd9 ↔ Cmaj7）再加倍，
+  // 因為旋律的經過音常讓三和弦短暫「看起來像」七和弦或 add9。
+  const rootOf = templates.map((t) => t.chord.root).concat([-1]);
+  const metric = (t) => (downbeatOffset === null ? 1 : METRIC_WEIGHT[mod12(t - downbeatOffset) % BEATS_PER_MEASURE]);
   let prev = Float64Array.from(emissions[0]);
   const back = [new Int32Array(S).fill(-1)];
   for (let t = 1; t < T; t++) {
-    let bestPrev = 0;
-    for (let j = 1; j < S; j++) if (prev[j] > prev[bestPrev]) bestPrev = j;
+    const pen = switchPenalty * metric(t);
     const cur = new Float64Array(S);
     const bk = new Int32Array(S);
     for (let s = 0; s < S; s++) {
-      const stay = prev[s];
-      const sw = prev[bestPrev] - switchPenalty;
-      if (stay >= sw) { cur[s] = stay + emissions[t][s]; bk[s] = s; } else { cur[s] = sw + emissions[t][s]; bk[s] = bestPrev; }
+      let bestVal = prev[s]; let arg = s; // 維持同一個和弦不扣分
+      for (let j = 0; j < S; j++) {
+        if (j === s) continue;
+        const sameRoot = rootOf[j] >= 0 && rootOf[j] === rootOf[s];
+        const v = prev[j] - pen * (sameRoot ? VARIANT_FACTOR : 1);
+        if (v > bestVal) { bestVal = v; arg = j; }
+      }
+      cur[s] = bestVal + emissions[t][s];
+      bk[s] = arg;
     }
     prev = cur;
     back.push(bk);
@@ -169,9 +229,9 @@ export function recognizeChords(beats, { vocab = BASIC_VOCAB, switchPenalty = 0.
   for (let j = 1; j < S; j++) if (prev[j] > prev[s]) s = j;
   const path = new Array(T);
   for (let t = T - 1; t >= 0; t--) { path[t] = s; s = back[t][s]; }
-  return path.map((st, t) => ({
-    chord: st === S - 1 ? null : templates[st].chord,
-    confidence: st === S - 1 ? 1 : Math.max(0, Math.min(1, emissions[t][st])),
+  return path.map((state, t) => ({
+    chord: state === S - 1 ? null : templates[state].chord,
+    confidence: state === S - 1 ? 1 : Math.max(0, Math.min(1, emissions[t][state])),
   }));
 }
 
@@ -234,10 +294,11 @@ export function quantizeNotes(notes, grid, slotsPerBeat = SLOTS_PER_BEAT) {
 
 /**
  * 主分析函式。samples：單聲道 Float32Array；sr：取樣率。
- * options: { extended:boolean, melody:boolean }
+ * options: { settings: 辨識參數（見 DEFAULT_SETTINGS）, extended: 舊選項（= 所有和弦種類）, melody:boolean }
  */
 export function analyzeSong(samples, sr, options = {}, onProgress = () => {}) {
   const { extended = false, melody = true } = options;
+  const settings = normalizeSettings(options.settings || (extended ? { types: EXTENDED_VOCAB } : {}));
   const duration = samples.length / sr;
   onProgress(0.02, '估計調音偏移…');
   const tuning = estimateTuning(samples, sr);
@@ -245,6 +306,7 @@ export function analyzeSong(samples, sr, options = {}, onProgress = () => {}) {
   onProgress(0.05, '計算頻譜特徵…');
   const feats = spectralFeatures(samples, sr, {
     tuning,
+    compress: options.compress ?? CHROMA_COMPRESS,
     onProgress: (p) => onProgress(0.05 + p * (melody ? 0.45 : 0.8), '計算頻譜特徵…'),
   });
   const { frameRate, frameSize, hop } = feats;
@@ -278,8 +340,9 @@ export function analyzeSong(samples, sr, options = {}, onProgress = () => {}) {
     for (let k = 0; k < 12; k++) { b.chroma[k] /= b.count; b.bass[k] /= b.count; }
     b.energy /= b.count;
   }
-  const beatChords = recognizeChords(beats, { vocab: extended ? EXTENDED_VOCAB : BASIC_VOCAB });
-  const downbeatOffset = findDownbeatOffset(beatChords);
+  const { beatChords, downbeatOffset } = recognizeWithMeter(beats, settings);
+  // 保留逐拍特徵，之後調整辨識參數時不必重新分析音檔
+  const beatFeatures = beats.map((b) => ({ chroma: Array.from(b.chroma), bass: Array.from(b.bass), energy: b.energy }));
 
   // 調性：以各拍「去底噪」後的色度加總
   const dist = new Array(12).fill(0);
@@ -300,8 +363,34 @@ export function analyzeSong(samples, sr, options = {}, onProgress = () => {}) {
   onProgress(1, '完成');
   return {
     duration, sampleRate: sr, tuning, bpm, beatsDetected: !!bt,
-    grid, beatChords, downbeatOffset, key, notes,
+    grid, beatChords, downbeatOffset, key, notes, beatFeatures, settings,
   };
+}
+
+/** 兩階段辨識：先不看拍位找出強拍，再用拍位先驗重新辨識。 */
+export function recognizeWithMeter(beats, settings) {
+  const first = recognizeChords(beats, settings);
+  const downbeatOffset = findDownbeatOffset(first);
+  const beatChords = recognizeChords(beats, settings, downbeatOffset);
+  return { beatChords, downbeatOffset };
+}
+
+/** 以新的辨識參數重新辨識和弦（不需重新分析音檔）。回傳新的 result。 */
+export function rerecognize(result, settings) {
+  const st = normalizeSettings(settings);
+  return { ...result, settings: st, ...recognizeWithMeter(result.beatFeatures, st) };
+}
+
+/**
+ * 逐拍列出最可能的幾個和弦（供編輯時參考）。
+ * 回傳 [{ chord, score }]，score 為相對分數（越高越像）。
+ */
+export function chordCandidates(result, gi, count = 6, settings = result.settings) {
+  const templates = chordTemplates(normalizeSettings({ ...settings, types: EXTENDED_VOCAB }));
+  const b = result.beatFeatures[gi];
+  const scores = scoreTemplates(b.chroma, b.bass, templates);
+  return templates.map((t, i) => ({ chord: t.chord, score: scores[i] }))
+    .sort((x, y) => y.score - x.score).slice(0, count);
 }
 
 /**

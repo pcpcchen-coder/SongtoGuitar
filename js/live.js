@@ -1,7 +1,7 @@
 // 即時（邊聽邊扒譜）模式的核心邏輯：串流重新取樣、即時和弦追蹤。純邏輯，可在 Node 中測試。
 import { spectralFeatures, estimateTuning } from './dsp.js';
-import { chordTemplates, scoreTemplates } from './analyze.js';
-import { BASIC_VOCAB, EXTENDED_VOCAB } from './theory.js';
+import { chordTemplates, normalizeSettings, scoreTemplates } from './analyze.js';
+import { EXTENDED_VOCAB } from './theory.js';
 
 /** 串流線性內插重新取樣（輸入應已先低通濾波以避免疊頻）。 */
 export class StreamResampler {
@@ -36,11 +36,11 @@ export class StreamResampler {
  */
 export class LiveChordTracker {
   constructor({
-    sampleRate = 22050, frameSize = 4096, hop = 2048, extended = false,
+    sampleRate = 22050, frameSize = 4096, hop = 2048, extended = false, settings,
     tau = 0.35, holdHops = 3, margin = 0.015, silenceRms = 0.004, onChange = () => {},
   } = {}) {
     Object.assign(this, { sampleRate, frameSize, hop, tau, holdHops, margin, silenceRms, onChange });
-    this.templates = chordTemplates(extended ? EXTENDED_VOCAB : BASIC_VOCAB);
+    this.setSettings(settings || (extended ? { types: EXTENDED_VOCAB } : {}));
     this.window = new Float32Array(frameSize);
     this.pending = 0; // 自上次分析後累積的樣本數
     this.total = 0; // 已處理的總樣本數
@@ -60,6 +60,12 @@ export class LiveChordTracker {
   }
 
   get time() { return this.total / this.sampleRate; }
+
+  /** 聆聽中也可以即時更換辨識參數。 */
+  setSettings(settings) {
+    this.settings = normalizeSettings(settings);
+    this.templates = chordTemplates(this.settings);
+  }
 
   /** 餵入新的單聲道樣本（取樣率需為 sampleRate）。 */
   push(samples) {
@@ -120,8 +126,11 @@ export class LiveChordTracker {
     if (same(best, this.current)) { this.candidate = undefined; this.candidateCount = 0; this.extend(now); return; }
     if (same(best, this.candidate)) this.candidateCount++;
     else { this.candidate = best; this.candidateCount = 1; }
-    const clearlyBetter = best === null || this.current === null || bestScore - currentScore > this.margin;
-    if (this.candidateCount >= this.holdHops && clearlyBetter) {
+    // 同根音的變體（C ↔ Cadd9 ↔ Cmaj7）多半是旋律經過音造成，需要穩定兩倍時間、兩倍差距才切換
+    const variant = best && this.current && best.root === this.current.root;
+    const factor = variant ? 2 : 1;
+    const clearlyBetter = best === null || this.current === null || bestScore - currentScore > this.margin * factor;
+    if (this.candidateCount >= this.holdHops * factor && clearlyBetter) {
       // 和弦實際開始於候選第一次出現的時間（扣掉確認延遲）
       const start = Math.max(this.segments.length ? this.segments[this.segments.length - 1].start : 0,
         now - (this.candidateCount - 1) * (this.hop / this.sampleRate) - this.frameSize / this.sampleRate / 2);

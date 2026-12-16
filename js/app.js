@@ -1,6 +1,9 @@
 // 介面：讀檔、解碼、呼叫分析、呈現和弦譜 / 和弦圖 / TAB、播放同步、匯出。
-import { analyzeSong, buildMeasures, BEATS_PER_MEASURE, SLOTS_PER_BEAT } from './analyze.js';
-import { chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
+import {
+  analyzeSong, buildMeasures, chordCandidates, normalizeSettings, rerecognize,
+  BEATS_PER_MEASURE, DEFAULT_SETTINGS, PRESETS, SLOTS_PER_BEAT,
+} from './analyze.js';
+import { CHORD_TYPES, chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
 import { chordDiagramSVG, chordShape, mapToFretboard, renderTabText, suggestCapo } from './guitar.js';
 import { LiveChordTracker, StreamResampler, encodeWav } from './live.js';
 
@@ -126,7 +129,7 @@ function showError(msg) {
 async function analyzeSamples(samples) {
   $('#error').hidden = true;
   try {
-    const options = { extended: $('#opt-extended').checked, melody: $('#opt-melody').checked };
+    const options = { settings: state.settings, melody: $('#opt-melody').checked };
     setProgress(0.1, '開始分析…');
     let result;
     try {
@@ -137,6 +140,7 @@ async function analyzeSamples(samples) {
       result = analyzeSong(samples, ANALYSIS_SR, options, () => {});
     }
     state.result = result;
+    state.edits = 0;
     state.transpose = 0;
     state.capoOptions = suggestCapo(usageOf(result));
     state.capo = state.capoOptions[0].capo;
@@ -387,23 +391,7 @@ $('#sheet').addEventListener('click', (e) => {
   const box = e.target.closest('.measure');
   if (!box) return;
   if (state.editMode && cell && cell.dataset.gi !== undefined) {
-    const gi = Number(cell.dataset.gi);
-    const current = shapeName(state.result.beatChords[gi].chord);
-    const input = prompt('輸入這一拍開始的和弦（按法名稱，例如 C、Am、G7、Fmaj7、Dsus4；N.C. 表示無和弦）。\n會套用到這拍起、直到原本和弦改變為止。', current);
-    if (input === null) return;
-    let parsed;
-    try {
-      parsed = parseChord(input.trim());
-    } catch {
-      alert('看不懂這個和弦名稱，支援：C、Cm、C7、Cm7、Cmaj7、Csus4（可加 # 或 b）');
-      return;
-    }
-    const original = transposeChord(parsed, -(state.transpose - state.capo));
-    const bc = state.result.beatChords;
-    const old = bc[gi].chord;
-    const same = (a, b) => (a && b ? a.root === b.root && a.type === b.type : a === b);
-    for (let i = gi; i < bc.length && same(bc[i].chord, old); i++) bc[i] = { chord: original, confidence: 1 };
-    renderAll();
+    openEditDialog(Number(cell.dataset.gi), box);
     return;
   }
   const player = $('#player');
@@ -505,7 +493,7 @@ async function startLive() {
     resampler: new StreamResampler(ctx.sampleRate, ANALYSIS_SR),
     tracker: new LiveChordTracker({
       sampleRate: ANALYSIS_SR,
-      extended: $('#opt-extended').checked,
+      settings: state.settings,
       onChange: () => { session.dirty = true; },
     }),
     dirty: true,
@@ -543,7 +531,6 @@ async function startLive() {
   $('#live-chord').textContent = '…';
   $('#live-sound').textContent = '';
   $('#live-diagram').innerHTML = '';
-  $('#opt-extended').disabled = true;
   $('#tab-file').disabled = true;
   document.querySelectorAll('input[name=src]').forEach((r) => { r.disabled = true; });
   setMode('live');
@@ -583,10 +570,17 @@ function renderLive(s) {
   // 只顯示最近 48 段，忽略極短的雜訊段
   const box = $('#live-timeline');
   box.innerHTML = '';
-  const shown = segs.filter((g, i) => i === segs.length - 1 || g.end - g.start >= 0.3).slice(-48);
-  for (const g of shown) {
+  const shown = [];
+  segs.forEach((g, i) => {
+    if (i !== segs.length - 1 && g.end - g.start < 0.3) return;
+    const last = shown[shown.length - 1];
+    // 濾掉極短片段後，相鄰的同名和弦合併成一格
+    if (last && chordName(last.chord) === chordName(g.chord)) { if (g === cur) last.isCurrent = true; return; }
+    shown.push({ ...g, isCurrent: g === cur });
+  });
+  for (const g of shown.slice(-48)) {
     const chip = document.createElement('span');
-    chip.className = `chip${g === cur ? ' now' : ''}${g.chord ? '' : ' nc'}`;
+    chip.className = `chip${g.isCurrent ? ' now' : ''}${g.chord ? '' : ' nc'}`;
     chip.innerHTML = `<b></b><small>${fmtTime(g.start)}</small>`;
     chip.querySelector('b').textContent = chordName(liveShape(g.chord));
     box.appendChild(chip);
@@ -601,7 +595,6 @@ async function stopLive() {
   s.stream.getTracks().forEach((t) => t.stop());
   try { s.node.disconnect(); } catch { /* 已中斷 */ }
   s.ctx.close();
-  $('#opt-extended').disabled = false;
   $('#tab-file').disabled = false;
   document.querySelectorAll('input[name=src]').forEach((r) => { r.disabled = false; });
   setMode('live');
@@ -638,3 +631,170 @@ $('#download-rec').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+
+// ---------- 編輯對話框（列出候選和弦） ----------
+const sameChord = (a, b) => (a && b ? a.root === b.root && a.type === b.type : a === b);
+let editing = null;
+
+function openEditDialog(gi, box) {
+  const r = state.result;
+  const current = r.beatChords[gi].chord;
+  editing = { gi };
+  const measure = box.querySelector('.mnum').textContent;
+  const beatInMeasure = [...box.querySelectorAll('.beat')].findIndex((c) => Number(c.dataset.gi) === gi) + 1;
+  $('#edit-title').textContent = `修改第 ${measure} 小節第 ${beatInMeasure} 拍的和弦（目前：${shapeName(current)}）`;
+  $('#edit-name').value = '';
+  $('#edit-all').checked = false;
+  $('#edit-error').hidden = true;
+  const cands = chordCandidates(r, gi, 8, state.settings);
+  const top = cands[0].score;
+  const low = cands[cands.length - 1].score;
+  const wrap = $('#edit-cands');
+  wrap.innerHTML = '';
+  const list = [...cands.map((c) => c.chord), null];
+  list.forEach((chord, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `cand${sameChord(chord, current) ? ' current' : ''}`;
+    const pct = chord ? 25 + (75 * (cands[i].score - low)) / ((top - low) || 1) : 0;
+    b.innerHTML = `<b></b><span class="cbar"><span style="width:${pct.toFixed(0)}%"></span></span>`;
+    b.querySelector('b').textContent = shapeName(chord);
+    b.addEventListener('click', () => { $('#edit-name').value = shapeName(chord); });
+    b.addEventListener('dblclick', () => { $('#edit-name').value = shapeName(chord); $('#edit-ok').click(); });
+    wrap.appendChild(b);
+  });
+  $('#edit-dialog').showModal();
+}
+
+$('#edit-dialog').addEventListener('close', () => {
+  if ($('#edit-dialog').returnValue !== 'ok' || !editing) return;
+  const text = $('#edit-name').value.trim();
+  if (!text) return;
+  let parsed;
+  try {
+    parsed = parseChord(text);
+  } catch {
+    $('#edit-error').hidden = false;
+    $('#edit-error').textContent = `看不懂「${text}」。支援：${Object.values(CHORD_TYPES).map((t) => `C${t.suffix}`).join('、')}（根音可加 # 或 b），或 N.C.`;
+    $('#edit-dialog').showModal();
+    return;
+  }
+  const original = transposeChord(parsed, -(state.transpose - state.capo));
+  const bc = state.result.beatChords;
+  const old = bc[editing.gi].chord;
+  if ($('#edit-all').checked) {
+    for (let i = 0; i < bc.length; i++) if (sameChord(bc[i].chord, old)) bc[i] = { chord: original, confidence: 1 };
+  } else {
+    for (let i = editing.gi; i < bc.length && sameChord(bc[i].chord, old); i++) bc[i] = { chord: original, confidence: 1 };
+  }
+  state.edits = (state.edits || 0) + 1;
+  editing = null;
+  renderAll();
+});
+
+// ---------- 和弦辨識設定 ----------
+const SETTINGS_KEY = 'songtoguitar.settings.v1';
+const TYPE_EXAMPLES = { maj: 'C', min: 'Cm', 7: 'C7', m7: 'Cm7', maj7: 'Cmaj7', sus4: 'Csus4', sus2: 'Csus2', add9: 'Cadd9' };
+const SLIDERS = [
+  { id: 'set-complexity', out: 'out-complexity', key: 'complexity', fmt: (v) => v.toFixed(3) },
+  { id: 'set-harmonics', out: 'out-harmonics', key: 'harmonics', fmt: (v) => v.toFixed(2) },
+  { id: 'set-bass', out: 'out-bass', key: 'bassWeight', fmt: (v) => v.toFixed(2) },
+  { id: 'set-switch', out: 'out-switch', key: 'switchPenalty', fmt: (v) => v.toFixed(2) },
+];
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (saved) return normalizeSettings({ ...saved, types: saved.types?.filter((t) => CHORD_TYPES[t]) });
+  } catch { /* 忽略損毀的設定 */ }
+  return normalizeSettings(DEFAULT_SETTINGS);
+}
+state.settings = loadSettings();
+
+function presetMatching(st) {
+  return Object.keys(PRESETS).find((k) => {
+    const p = PRESETS[k];
+    return SLIDERS.every((sl) => Math.abs(p[sl.key] - st[sl.key]) < 1e-9)
+      && p.types.length === st.types.length && p.types.every((t) => st.types.includes(t));
+  });
+}
+
+function buildSettingsUI() {
+  const sel = $('#set-preset');
+  sel.innerHTML = '';
+  for (const [k, p] of Object.entries(PRESETS)) {
+    const o = document.createElement('option');
+    o.value = k; o.textContent = p.label;
+    sel.appendChild(o);
+  }
+  const custom = document.createElement('option');
+  custom.value = 'custom'; custom.textContent = '自訂';
+  sel.appendChild(custom);
+  const box = $('#set-types');
+  box.innerHTML = '';
+  for (const [t, info] of Object.entries(CHORD_TYPES)) {
+    const l = document.createElement('label');
+    l.innerHTML = `<input type="checkbox" value="${t}"> ${TYPE_EXAMPLES[t]}<small>（${info.label}）</small>`;
+    box.appendChild(l);
+  }
+}
+
+function syncSettingsUI() {
+  const st = state.settings;
+  $('#set-preset').value = presetMatching(st) || 'custom';
+  document.querySelectorAll('#set-types input').forEach((c) => { c.checked = st.types.includes(c.value); });
+  for (const sl of SLIDERS) {
+    $(`#${sl.id}`).value = String(st[sl.key]);
+    $(`#${sl.out}`).textContent = sl.fmt(st[sl.key]);
+  }
+  const preset = presetMatching(st);
+  const typeNames = Object.keys(CHORD_TYPES).filter((t) => st.types.includes(t))
+    .map((t) => (t === 'maj' ? '大三' : t === 'min' ? '小三' : CHORD_TYPES[t].suffix));
+  $('#settings-summary').textContent = `目前：${preset ? PRESETS[preset].label : '自訂'}・${typeNames.join(' ')}`;
+}
+
+let applyTimer;
+function setSettings(next, { immediate = false } = {}) {
+  state.settings = normalizeSettings(next);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  syncSettingsUI();
+  if (liveSession) liveSession.tracker.setSettings(state.settings);
+  clearTimeout(applyTimer);
+  applyTimer = setTimeout(applySettingsToResult, immediate ? 0 : 120);
+}
+
+function applySettingsToResult() {
+  const r = state.result;
+  if (!r || !r.beatFeatures) return;
+  if (state.edits && !confirm('重新辨識會清除你手動修改過的和弦，確定要套用新設定嗎？')) {
+    $('#settings-status').textContent = '已保留手動修改，新設定會在下次分析時使用。';
+    return;
+  }
+  const before = r.beatChords;
+  state.result = rerecognize(r, state.settings);
+  state.edits = 0;
+  const changed = state.result.beatChords.filter((b, i) => !sameChord(b.chord, before[i].chord)).length;
+  renderAll();
+  const kinds = new Set(state.result.beatChords.filter((b) => b.chord).map((b) => chordName(b.chord))).size;
+  $('#settings-status').textContent = `已重新辨識：${changed} 拍的和弦改變，整首共用到 ${kinds} 種和弦。`;
+}
+
+buildSettingsUI();
+syncSettingsUI();
+$('#set-preset').addEventListener('change', (e) => {
+  const p = PRESETS[e.target.value];
+  if (p) setSettings({ ...p }, { immediate: true });
+});
+$('#set-reset').addEventListener('click', () => setSettings({ ...DEFAULT_SETTINGS }, { immediate: true }));
+$('#set-types').addEventListener('change', () => {
+  const types = [...document.querySelectorAll('#set-types input:checked')].map((c) => c.value);
+  if (!types.length) {
+    $('#settings-status').textContent = '至少要選一種和弦。';
+    syncSettingsUI();
+    return;
+  }
+  setSettings({ ...state.settings, types }, { immediate: true });
+});
+for (const sl of SLIDERS) {
+  $(`#${sl.id}`).addEventListener('input', (e) => setSettings({ ...state.settings, [sl.key]: Number(e.target.value) }));
+}
