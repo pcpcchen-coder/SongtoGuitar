@@ -1,0 +1,11 @@
+{
+  "name": "songtoguitar",
+  "version": "1.0.0",
+  "description": "在瀏覽器中把歌曲轉成吉他和弦譜與 TAB 譜",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "start": "python3 -m http.server 8000"
+  }
+}
