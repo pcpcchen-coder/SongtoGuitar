@@ -122,7 +122,36 @@ audio { width: 100%; }
 .about li { margin-bottom: 4px; }
 .foot { color: var(--muted); font-size: .82rem; text-align: center; padding-bottom: 30px; }
 
+/* ---------- 口琴簡譜 ---------- */
+.jianpu { display: flex; flex-wrap: wrap; row-gap: 14px; font-family: var(--mono); }
+.jp-measure { display: grid; grid-template-columns: repeat(4, auto); column-gap: 10px; padding: 0 10px; border-left: 1px solid var(--muted); cursor: pointer; }
+.jp-measure:last-child { border-right: 1px solid var(--muted); }
+.jp-measure:hover { background: var(--soft); }
+.jp-measure.playing { background: var(--now); }
+.jp-beat { display: flex; flex-direction: column; min-width: 1.4em; }
+.jp-chord { font-family: system-ui, sans-serif; font-size: .78rem; font-weight: 700; color: var(--accent); height: 1.2em; white-space: nowrap; }
+.jp-units { display: flex; align-items: flex-start; }
+.ju { display: inline-flex; flex-direction: column; align-items: center; min-width: 1.05em; }
+.ju .up, .ju .dn { height: .7em; line-height: .7em; font-size: .7rem; letter-spacing: -1px; }
+.ju .n { font-size: 1.15rem; line-height: 1.2; padding: 0 1px; width: 100%; text-align: center; }
+.ju .n sup { font-size: .62em; }
+.ju.l1 .n { border-bottom: 1.5px solid currentColor; }
+.ju.l2 .n { border-bottom: 1.5px solid currentColor; box-shadow: 0 3.5px 0 -2px currentColor; }
+.ju.l2 .dn { margin-top: 3px; }
+.ju .n .dotted { margin-left: 1px; }
+.ju.hold .n, .ju.rest .n { color: var(--muted); }
+.ju .h { font-size: .7rem; color: var(--muted); white-space: nowrap; margin-top: 1px; }
+.ju .h.bad { color: #c0392b; font-weight: 700; }
+.jp-legend { margin-top: 14px; }
+@media (max-width: 520px) {
+  .jp-measure { column-gap: 4px; padding: 0 5px; }
+  .jp-beat { min-width: 1.1em; }
+  .ju { min-width: .9em; }
+  .ju .n { font-size: 1.02rem; }
+}
+
 @media print {
+  .jp-measure.playing { background: none; }
   body { background: #fff; color: #000; }
   .top, .controls, audio, main > .card:first-child, .toggles, .about, .foot, .hint { display: none !important; }
   .card { border: none; padding: 0; break-inside: avoid; }
