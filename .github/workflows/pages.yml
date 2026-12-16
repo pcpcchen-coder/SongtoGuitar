@@ -39,6 +39,15 @@ jobs:
         run: |
           mkdir _site
           cp -r index.html css js _site/
+      - name: Add version to asset URLs (cache busting)
+        # 每次部署讓 CSS / JS 的網址帶上版本號，避免瀏覽器混用快取中的舊檔案
+        run: |
+          V="${GITHUB_SHA::8}"
+          find _site/js -name '*.js' -exec sed -i -E \
+            -e "s#(from '\./[A-Za-z0-9_-]+\.js)'#\1?v=$V'#g" \
+            -e "s#(new URL\('\./[A-Za-z0-9_-]+\.js)'#\1?v=$V'#g" {} +
+          sed -i -E "s#(css/style\.css|js/app\.js)\"#\1?v=$V\"#g" _site/index.html
+          grep -o 'v=[0-9a-f]*' _site/index.html | sort -u
       - uses: actions/upload-pages-artifact@v3
       - id: deployment
         uses: actions/deploy-pages@v4

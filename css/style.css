@@ -131,10 +131,14 @@ audio { width: 100%; }
 }
 
 /* ---------- 和弦辨識設定 ---------- */
-#settings > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+/* <summary> 本身在部分瀏覽器（Safari）不能當 flex 容器，所以排版放在內層 .sum-row */
+#settings > summary { cursor: pointer; list-style: none; display: block; }
 #settings > summary::-webkit-details-marker { display: none; }
-#settings > summary::after { content: '▾'; margin-left: auto; color: var(--muted); }
-#settings[open] > summary::after { content: '▴'; }
+#settings > summary::marker { content: ''; }
+.sum-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.sum-arrow { margin-left: auto; color: var(--muted); }
+.sum-arrow::after { content: '▾'; }
+#settings[open] .sum-arrow::after { content: '▴'; }
 #settings-summary { margin: 0; }
 .set-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 10px 0; }
 .set-types { border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px 10px; margin: 0 0 12px; }
