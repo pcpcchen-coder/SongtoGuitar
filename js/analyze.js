@@ -277,19 +277,30 @@ export function segmentNotes(track, tuning = 0, { minDur = 0.09, confMin = 0.55,
 
 /** 把音符對齊到十六分音符格。回傳 [{ slot, midi, start, end }]，slot 為全曲的格索引（以拍格為基準）。 */
 export function quantizeNotes(notes, grid, slotsPerBeat = SLOTS_PER_BEAT) {
+  const total = grid.length * slotsPerBeat;
+  // 時間 → 十六分音符格（以拍格內的位置換算，二分搜尋所在拍）
+  const toSlot = (t) => {
+    let lo = 0; let hi = grid.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (grid[mid].start <= t) lo = mid; else hi = mid - 1;
+    }
+    const g = grid[lo];
+    const frac = (t - g.start) / (g.end - g.start || 1);
+    return Math.max(0, Math.min(total, lo * slotsPerBeat + Math.round(frac * slotsPerBeat)));
+  };
   const bySlot = new Map();
-  let bi = 0;
   for (const nt of notes) {
-    while (bi < grid.length - 1 && grid[bi].end <= nt.start) bi++;
-    const g = grid[bi];
-    if (!g) continue;
-    const frac = (nt.start - g.start) / (g.end - g.start || 1);
-    let slot = bi * slotsPerBeat + Math.round(frac * slotsPerBeat);
-    slot = Math.max(0, Math.min(grid.length * slotsPerBeat - 1, slot));
+    if (!grid.length) break;
+    const slot = Math.min(total - 1, toSlot(nt.start));
+    const endSlot = Math.max(slot + 1, toSlot(nt.end));
     const prev = bySlot.get(slot);
-    if (!prev || nt.end - nt.start > prev.end - prev.start) bySlot.set(slot, { ...nt, slot });
+    if (!prev || nt.end - nt.start > prev.end - prev.start) bySlot.set(slot, { ...nt, slot, endSlot });
   }
-  return [...bySlot.values()].sort((x, y) => x.slot - y.slot);
+  const out = [...bySlot.values()].sort((x, y) => x.slot - y.slot);
+  // 前一個音不能延續到下一個音開始之後
+  for (let i = 0; i < out.length - 1; i++) out[i].endSlot = Math.min(out[i].endSlot, out[i + 1].slot);
+  return out;
 }
 
 /**

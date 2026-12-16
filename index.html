@@ -177,6 +177,23 @@
         <p class="hint">由主旋律音高自動換算成指板位置（十六分音符格、已套用 Capo 與移調），由上到下為 e B G D A E 弦。人聲或單一樂器清楚的錄音效果最好；混音完整的歌曲可能有誤，請當作參考。</p>
         <pre id="tab" class="tab"></pre>
       </section>
+
+      <section class="card" id="jianpu-section" hidden>
+        <h2>口琴簡譜</h2>
+        <div class="controls">
+          <label>口琴 <select id="harp-type"></select></label>
+          <label>口琴調 <select id="harp-key"></select></label>
+          <label>八度 <select id="harp-octave">
+            <option value="auto">自動</option>
+            <option value="-24">低 2 個八度</option><option value="-12">低 1 個八度</option>
+            <option value="0">原音高</option>
+            <option value="12">高 1 個八度</option><option value="24">高 2 個八度</option>
+          </select></label>
+        </div>
+        <p class="hint" id="jianpu-info"></p>
+        <div id="jianpu" class="jianpu"></div>
+        <p class="hint jp-legend">看法：數字上方加點＝高八度、下方加點＝低八度；一條底線＝八分音符、兩條＝十六分音符；「·」附點；「–」延長一拍；「0」休止。孔位：<b>+4</b>＝第 4 孔吹、<b>-4</b>＝第 4 孔吸、<b>'</b>＝壓音（一個 ' 降半音）、<b>&lt;</b>＝按下半音階口琴的按鍵、<b>✕</b>＝這把口琴吹不出來。點小節可從該處播放。</p>
+      </section>
     </section>
 
     <section class="card about">

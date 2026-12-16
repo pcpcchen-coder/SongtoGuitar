@@ -6,6 +6,10 @@ import {
 import { CHORD_TYPES, CHORD_TYPE_ORDER, chordName, keyName, parseChord, transposeChord, transposeKey, noteName } from './theory.js';
 import { chordDiagramSVG, chordShape, mapToFretboard, renderTabText, suggestCapo } from './guitar.js';
 import { LiveChordTracker, StreamResampler, encodeWav } from './live.js';
+import {
+  HARMONICA_TYPES, bestOctaveShift, buildJianpu, harmonicaBase, harmonicaKeyName, holeMapper,
+  jianpuDegree, jianpuTonic, referenceTonic, renderJianpuText, suggestHarmonicaKey, unitShape,
+} from './harmonica.js';
 
 const ANALYSIS_SR = 22050;
 const $ = (sel) => document.querySelector(sel);
@@ -175,6 +179,7 @@ function renderAll() {
   renderSheet();
   renderDiagrams();
   renderTab();
+  renderJianpu();
 }
 
 function renderSummary() {
@@ -314,6 +319,136 @@ function renderTab() {
   pre.textContent = renderTabText(tabMeasures(), { measuresPerLine: perLine });
 }
 
+// ---------- 口琴簡譜 ----------
+const HARP_KEY = 'songtoguitar.harmonica.v1';
+const harp = (() => {
+  try { return { type: 'diatonic', key: 'auto', octave: 'auto', ...JSON.parse(localStorage.getItem(HARP_KEY) || '{}') }; } catch { return { type: 'diatonic', key: 'auto', octave: 'auto' }; }
+})();
+if (!HARMONICA_TYPES[harp.type]) harp.type = 'diatonic';
+
+function buildHarpUI() {
+  const typeSel = $('#harp-type');
+  for (const [k, v] of Object.entries(HARMONICA_TYPES)) typeSel.add(new Option(v.label, k));
+  const keySel = $('#harp-key');
+  keySel.add(new Option('自動（跟歌曲同調）', 'auto'));
+  for (let k = 0; k < 12; k++) keySel.add(new Option(`${harmonicaKeyName(k)} 調`, String(k)));
+  typeSel.value = harp.type;
+  keySel.value = harp.key;
+  $('#harp-octave').value = harp.octave;
+  for (const [id, field] of [['#harp-type', 'type'], ['#harp-key', 'key'], ['#harp-octave', 'octave']]) {
+    $(id).addEventListener('change', (e) => {
+      harp[field] = e.target.value;
+      try { localStorage.setItem(HARP_KEY, JSON.stringify(harp)); } catch { /* 無痕模式等 */ }
+      if (state.result) renderJianpu();
+    });
+  }
+}
+buildHarpUI();
+
+/** 依目前設定整理出簡譜需要的所有資料（畫面與文字匯出共用）。 */
+function jianpuData() {
+  const r = state.result;
+  const measures = buildMeasures(r);
+  const pad = measures.length ? measures[0].pad : 0;
+  const perMeasure = BEATS_PER_MEASURE * SLOTS_PER_BEAT;
+  const key = soundKey();
+  const tonicPc = jianpuTonic(key);
+  const harpKey = harp.key === 'auto' ? suggestHarmonicaKey(key) : Number(harp.key);
+  const type = harp.type;
+  const raw = r.notes.map((n) => n.midi + state.transpose);
+  const shift = harp.octave === 'auto' ? bestOctaveShift(raw, type, harpKey) : Number(harp.octave);
+  const notes = r.notes.map((n, i) => ({
+    slot: n.slot + pad * SLOTS_PER_BEAT,
+    endSlot: (n.endSlot ?? n.slot + 1) + pad * SLOTS_PER_BEAT,
+    midi: raw[i] + shift,
+  }));
+  const jm = buildJianpu(notes, measures.length * perMeasure);
+  // 「1」放在哪個八度：口琴以中間第 4 孔附近為不加點的音（實際口琴譜的慣例）；只看簡譜則以旋律中位數為準
+  let refTonic;
+  if (type === 'jianpu') refTonic = referenceTonic(notes.map((n) => n.midi), tonicPc);
+  else {
+    const mid = harmonicaBase(harpKey) + 12;
+    refTonic = tonicPc + 12 * Math.round((mid - tonicPc) / 12);
+  }
+  const holeOf = type === 'jianpu' ? null : holeMapper(type, harpKey, 0);
+  // 每拍的和弦（實際發聲的和弦名，口琴不受 Capo 影響）
+  let prev;
+  const chords = measures.map((m) => m.beats.map((b) => {
+    if (!b) return '';
+    const name = chordName(soundOf(b.chord), key);
+    const out = name !== prev ? name : '';
+    prev = name;
+    return out;
+  }));
+  const bad = holeOf ? notes.filter((n) => holeOf(n.midi).token === '✕').length : 0;
+  return { measures, jm, chords, refTonic, holeOf, tonicPc, harpKey, shift, type, key, bad, count: notes.length };
+}
+
+function jianpuUnitHTML(u, refTonic, holeOf) {
+  const { lines, dot } = unitShape(u.len);
+  const cls = ['ju', lines ? `l${lines}` : '', u.type !== 'note' ? u.type : ''].filter(Boolean).join(' ');
+  if (u.type === 'hold') return `<span class="${cls}"><span class="up"></span><span class="n">–</span><span class="dn"></span>${holeOf ? '<span class="h">&nbsp;</span>' : ''}</span>`;
+  if (u.type === 'rest') return `<span class="${cls}"><span class="up"></span><span class="n">0${dot ? '<span class="dotted">·</span>' : ''}</span><span class="dn"></span>${holeOf ? '<span class="h">&nbsp;</span>' : ''}</span>`;
+  const d = jianpuDegree(u.midi, refTonic);
+  const acc = d.acc ? `<sup>${d.acc === '#' ? '♯' : '♭'}</sup>` : '';
+  const up = d.octave > 0 ? '•'.repeat(Math.min(2, d.octave)) : '';
+  const dn = d.octave < 0 ? '•'.repeat(Math.min(2, -d.octave)) : '';
+  let hole = '';
+  if (holeOf) {
+    const t = holeOf(u.midi).token;
+    hole = `<span class="h${t === '✕' ? ' bad' : ''}">${t}</span>`;
+  }
+  return `<span class="${cls}"><span class="up">${up}</span><span class="n">${acc}${d.num}${dot ? '<span class="dotted">·</span>' : ''}</span><span class="dn">${dn}</span>${hole}</span>`;
+}
+
+function renderJianpu() {
+  const r = state.result;
+  const section = $('#jianpu-section');
+  section.hidden = false;
+  const box = $('#jianpu');
+  const info = $('#jianpu-info');
+  if (!r.notes.length) {
+    box.innerHTML = '';
+    info.textContent = '（沒有擷取到旋律。勾選「擷取旋律」後重新分析；旋律擷取在人聲或單一樂器清楚的音檔效果最好。）';
+    return;
+  }
+  const d = jianpuData();
+  const tonicName = noteName(d.tonicPc, { tonic: d.tonicPc, mode: 'major' });
+  const parts = [`1 = ${tonicName}（歌曲是 ${noteName(d.key.tonic, d.key)} ${d.key.mode === 'minor' ? '小調' : '大調'}${d.key.mode === 'minor' ? '，以關係大調記譜，主音是 6' : ''}）`];
+  if (d.type !== 'jianpu') {
+    const hk = harmonicaKeyName(d.harpKey);
+    parts.push(`用 ${hk} 調${d.type === 'diatonic' ? '10 孔' : '半音階'}口琴${d.harpKey !== d.tonicPc ? '（與歌曲不同調，孔位照實際音高換算）' : ''}`);
+  }
+  if (d.shift) parts.push(`旋律整體${d.shift > 0 ? '移高' : '移低'} ${Math.abs(d.shift) / 12} 個八度比較好吹`);
+  if (d.bad) parts.push(`有 ${d.bad} 個音這把口琴吹不出來（標 ✕），可換口琴調或八度試試`);
+  if (state.capo) parts.push('簡譜上方是實際發聲的和弦（不受 Capo 影響）');
+  info.textContent = parts.join('；') + '。';
+
+  box.innerHTML = d.jm.map((m, mi) => {
+    const beats = m.beats.map((b, bi) => `<div class="jp-beat"><span class="jp-chord">${d.chords[mi]?.[bi] || ''}</span><span class="jp-units">${b.map((u) => jianpuUnitHTML(u, d.refTonic, d.holeOf)).join('')}</span></div>`).join('');
+    const start = d.measures[mi]?.start ?? 0;
+    return `<div class="jp-measure" data-start="${start}">${beats}</div>`;
+  }).join('');
+}
+
+$('#jianpu').addEventListener('click', (e) => {
+  const m = e.target.closest('.jp-measure');
+  if (!m) return;
+  const player = $('#player');
+  player.currentTime = Number(m.dataset.start);
+  player.play();
+});
+
+function jianpuText() {
+  const d = jianpuData();
+  const chordsPerMeasure = d.chords.map((row) => row.filter(Boolean));
+  const head = [`1 = ${noteName(d.tonicPc, { tonic: d.tonicPc, mode: 'major' })}　4/4`];
+  if (d.type !== 'jianpu') head.push(`${HARMONICA_TYPES[d.type].label}，${harmonicaKeyName(d.harpKey)} 調；括號內為孔位（+ 吹、- 吸、' 壓音、< 按鍵、✕ 吹不出來）`);
+  if (d.shift) head.push(`旋律已整體${d.shift > 0 ? '移高' : '移低'} ${Math.abs(d.shift) / 12} 個八度`);
+  head.push('數字上方點＝高八度、下方點＝低八度；_ 八分音符、= 十六分音符、· 附點、- 延長一拍、0 休止');
+  return head.join('\n') + '\n\n' + renderJianpuText(d.jm, { refTonic: d.refTonic, holeOf: d.holeOf, chordsPerMeasure, measuresPerLine: 2 });
+}
+
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -356,7 +491,7 @@ function exportText() {
     chordSheetText(),
     '',
   ].filter((l, i) => l !== '' || i > 3);
-  if (r.notes.length) head.push('【旋律 TAB】', renderTabText(tabMeasures()));
+  if (r.notes.length) head.push('【旋律 TAB】', renderTabText(tabMeasures()), '【口琴簡譜】', jianpuText());
   head.push('', '由 SongtoGuitar 自動產生，僅供參考，請以耳朵校正。');
   const blob = new Blob([head.join('\n')], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
@@ -402,6 +537,7 @@ $('#sheet').addEventListener('click', (e) => {
 
 // 播放時高亮目前小節與拍子
 let lastActive = null;
+let lastJianpu = null;
 function tick() {
   const player = $('#player');
   if (state.result && !player.paused) {
@@ -421,6 +557,15 @@ function tick() {
         if ($('#follow').checked) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
       lastActive = active;
+    }
+    let jp = null;
+    for (const m of document.querySelectorAll('#jianpu .jp-measure')) {
+      if (Number(m.dataset.start) <= t) jp = m; else break;
+    }
+    if (jp !== lastJianpu) {
+      lastJianpu?.classList.remove('playing');
+      jp?.classList.add('playing');
+      lastJianpu = jp;
     }
   }
   requestAnimationFrame(tick);
