@@ -17,7 +17,9 @@ test('every chord shape plays exactly the chord tones and includes the root in t
       assert.equal(mod12(Math.min(...notes)), root, `${chordName(chord)} ${shape.frets} bass is not the root`);
       assert.ok(shape.frets.every((f) => f <= 15));
       const fretted = shape.frets.filter((f) => f > 0);
-      if (fretted.length) assert.ok(Math.max(...fretted) - Math.min(...fretted) <= 3, `${chordName(chord)} stretch too wide`);
+      // add9 的封閉按法需要跨 4 格（小指延伸），其餘不超過 3 格
+      const maxStretch = type === 'add9' ? 4 : 3;
+      if (fretted.length) assert.ok(Math.max(...fretted) - Math.min(...fretted) <= maxStretch, `${chordName(chord)} stretch too wide`);
     }
   }
 });

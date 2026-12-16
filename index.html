@@ -62,7 +62,6 @@
       </div>
 
       <div class="options">
-        <label><input type="checkbox" id="opt-extended"> 辨識七和弦與掛留和弦（7、m7、maj7、sus4）</label>
         <label><input type="checkbox" id="opt-melody" checked> 擷取旋律並產生 TAB（實驗功能）</label>
       </div>
       <div class="actions">
@@ -82,6 +81,50 @@
         <div id="progress-text" class="ptext"></div>
       </div>
       <div id="error" class="error" hidden></div>
+    </section>
+
+    <section class="card" id="settings-card">
+      <details id="settings">
+        <summary><b>⚙️ 和弦辨識設定</b> <span id="settings-summary" class="hint"></span></summary>
+        <p class="hint">和弦抓得不準時可以在這裡調整。分析完成後，每次調整都會<strong>立即重新辨識</strong>，不用重新上傳；邊聽邊扒譜時也會即時套用。設定會記在這個瀏覽器裡。</p>
+        <div class="set-row">
+          <label>預設組合
+            <select id="set-preset"></select>
+          </label>
+          <button id="set-reset" type="button">還原預設</button>
+        </div>
+        <fieldset class="set-types">
+          <legend>要辨識的和弦種類</legend>
+          <div id="set-types"></div>
+        </fieldset>
+        <div class="sliders">
+          <label class="slider">
+            <span class="s-title">複雜和弦門檻 <output id="out-complexity"></output></span>
+            <input type="range" id="set-complexity" min="0" max="0.12" step="0.005">
+            <span class="s-ends"><span>常出現七和弦 / add9</span><span>偏好簡單三和弦</span></span>
+            <span class="s-hint">G 被聽成 Gmaj7、C 被聽成 Cmaj7 → 往右調</span>
+          </label>
+          <label class="slider">
+            <span class="s-title">泛音補償 <output id="out-harmonics"></output></span>
+            <input type="range" id="set-harmonics" min="0" max="0.95" step="0.05">
+            <span class="s-ends"><span>音色柔和（尼龍弦、鋼琴）</span><span>音色明亮（鋼弦、失真）</span></span>
+            <span class="s-hint">泛音會被誤認成和弦音（例如多出大七度、九度）→ 往右調</span>
+          </label>
+          <label class="slider">
+            <span class="s-title">低音（根音）權重 <output id="out-bass"></output></span>
+            <input type="range" id="set-bass" min="0" max="0.4" step="0.01">
+            <span class="s-ends"><span>不看低音</span><span>最低音就是根音</span></span>
+            <span class="s-hint">D 被聽成 Asus4（低音彈到 A）→ 往左調；貝斯清楚的歌 → 往右調</span>
+          </label>
+          <label class="slider">
+            <span class="s-title">和弦穩定度 <output id="out-switch"></output></span>
+            <input type="range" id="set-switch" min="0.01" max="0.3" step="0.01">
+            <span class="s-ends"><span>靈敏（換和弦快）</span><span>穩定（少跳動）</span></span>
+            <span class="s-hint">和弦一直亂跳 → 往右調；漏抓快速換的和弦 → 往左調</span>
+          </label>
+        </div>
+        <div id="settings-status" class="hint" aria-live="polite"></div>
+      </details>
     </section>
 
     <section id="results" hidden>
@@ -120,7 +163,7 @@
             <label><input type="checkbox" id="edit-mode"> 編輯模式（點一拍修改和弦）</label>
           </div>
         </div>
-        <p class="hint">每格一拍、每列 4/4 拍一小節；「/」表示延續前一個和弦。點小節可從該處播放。顯示的是<strong>按法</strong>（已套用 Capo）。</p>
+        <p class="hint">每格一拍、每列 4/4 拍一小節；「/」表示延續前一個和弦。點小節可從該處播放。顯示的是<strong>按法</strong>（已套用 Capo）。抓得不準？開「編輯模式」點一拍會列出候選和弦，或到上方「⚙️ 和弦辨識設定」整體調整。</p>
         <div id="sheet" class="sheet"></div>
       </section>
 
@@ -139,7 +182,7 @@
     <section class="card about">
       <h2>運作原理與限制</h2>
       <ul>
-        <li><b>和弦</b>：把聲音轉成 12 個音級的「色度」特徵，每一拍和大三／小三（可加七和弦、sus4）樣板比對，再用 Viterbi 演算法平滑，避免和弦亂跳。</li>
+        <li><b>和弦</b>：把聲音轉成 12 個音級的「色度」特徵，每一拍和大三、小三、7、m7、maj7、sus4、sus2、add9 的樣板比對，再用 Viterbi 演算法平滑，避免和弦亂跳。樣板包含每個音的泛音（吉他弦的泛音會產生大七度、九度等「假的和弦音」），低音以最低音是否為根音或其他和弦內音加權。</li>
         <li><b>節拍</b>：從起音強度估計速度，再用動態規劃追蹤拍點；強拍位置依和弦變換點推定（假設 4/4 拍）。</li>
         <li><b>調性</b>：Krumhansl–Schmuckler 調性輪廓比對，並自動校正非 A440 的調音。</li>
         <li><b>Capo</b>：計算每個 Capo 位置下需要的橫按和弦比例，推薦最好彈的位置。</li>
@@ -149,6 +192,21 @@
       </ul>
     </section>
   </main>
+
+  <dialog id="edit-dialog">
+    <form method="dialog">
+      <h3 id="edit-title">修改和弦</h3>
+      <p class="hint">依這一拍的聲音，最像的候選和弦（長條越長越像）：</p>
+      <div id="edit-cands" class="cands"></div>
+      <label class="edit-input">或自己輸入：<input id="edit-name" autocomplete="off" placeholder="例如 Cadd9、Am7、D、N.C."></label>
+      <label><input type="checkbox" id="edit-all"> 套用到整首所有相同的和弦</label>
+      <div id="edit-error" class="error" hidden></div>
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate>取消</button>
+        <button id="edit-ok" value="ok" class="primary">套用</button>
+      </div>
+    </form>
+  </dialog>
 
   <footer class="wrap foot">SongtoGuitar · 開放原始碼 · 自動產生的譜僅供練習參考</footer>
   <script type="module" src="js/app.js"></script>

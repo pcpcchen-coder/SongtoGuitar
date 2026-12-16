@@ -12,10 +12,12 @@ export const CHORD_TYPES = {
   m7: { suffix: 'm7', intervals: [0, 3, 7, 10], label: '小七' },
   maj7: { suffix: 'maj7', intervals: [0, 4, 7, 11], label: '大七' },
   sus4: { suffix: 'sus4', intervals: [0, 5, 7], label: '掛四' },
+  sus2: { suffix: 'sus2', intervals: [0, 2, 7], label: '掛二' },
+  add9: { suffix: 'add9', intervals: [0, 4, 7, 14], label: '加九' },
 };
 
 export const BASIC_VOCAB = ['maj', 'min'];
-export const EXTENDED_VOCAB = ['maj', 'min', '7', 'm7', 'maj7', 'sus4'];
+export const EXTENDED_VOCAB = ['maj', 'min', '7', 'm7', 'maj7', 'sus4', 'sus2', 'add9'];
 
 export const mod12 = (n) => ((n % 12) + 12) % 12;
 

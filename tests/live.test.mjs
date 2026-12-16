@@ -58,3 +58,18 @@ test('encodeWav writes a valid header', () => {
   assert.equal(v.getInt16(50, true), 32767);
   assert.equal(buf.byteLength, 44 + 8);
 });
+
+test('live tracker does not flicker into 7th / add9 variants from melody passing notes', () => {
+  const prog = ['Eb', 'Bb', 'Cm', 'Ab', 'Eb', 'Bb', 'Cm', 'Ab'];
+  const tune = [75, 74, 72, 70, 70, 72, 74, 75, 72, 70, 67, 68, 68, 70, 72, 70];
+  const melody = [];
+  for (let m = 0; m < prog.length; m++) for (let b = 0; b < 4; b++) melody.push({ beat: m * 4 + b + (b % 2 ? 0.5 : 0), beats: 0.5, midi: tune[(m * 4 + b) % 16] });
+  const { samples, sr } = synthProgression(prog, { bpm: 100, melody });
+  const t = new LiveChordTracker({ sampleRate: sr });
+  feed(t, samples);
+  const got = names(t.segments, 0.3).filter((n) => n !== 'N.C.');
+  // 允許少數變體，但不能比原進行多出超過 2 段
+  assert.ok(got.length <= prog.length + 2, `too many segments: ${got.join(' ')}`);
+  const roots = got.map((n) => n.replace(/(m|7|maj7|m7|sus[24]|add9)+$/, ''));
+  assert.deepEqual([...new Set(roots)].sort(), ['Ab', 'Bb', 'C', 'Eb']);
+});

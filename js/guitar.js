@@ -33,6 +33,16 @@ const OPEN_SHAPES = {
   '9:sus4': [-1, 0, 2, 2, 3, 0], // Asus4
   '2:sus4': [-1, -1, 0, 2, 3, 3], // Dsus4
   '4:sus4': [0, 2, 2, 2, 0, 0], // Esus4
+  '9:sus2': [-1, 0, 2, 2, 0, 0], // Asus2
+  '2:sus2': [-1, -1, 0, 2, 3, 0], // Dsus2
+  '0:sus2': [-1, 3, 0, 0, 1, 3], // Csus2
+  '7:sus2': [3, 0, 0, 2, 3, 3], // Gsus2
+  '0:add9': [-1, 3, 2, 0, 3, 0], // Cadd9
+  '7:add9': [3, 2, 0, 2, 0, 3], // Gadd9
+  '2:add9': [-1, -1, 0, 2, 3, 0], // Dadd9
+  '4:add9': [0, 2, 2, 1, 0, 2], // Eadd9
+  '5:add9': [-1, -1, 3, 2, 1, 3], // Fadd9
+  '9:add9': [-1, 0, 2, 4, 2, 0], // Aadd9
 };
 
 // 封閉和弦（橫按）樣板：以根音所在琴格 r 為基準的相對位移
@@ -43,6 +53,7 @@ const E_SHAPE = {
 const A_SHAPE = {
   maj: [-1, 0, 2, 2, 2, 0], min: [-1, 0, 2, 2, 1, 0], 7: [-1, 0, 2, 0, 2, 0],
   m7: [-1, 0, 2, 0, 1, 0], maj7: [-1, 0, 2, 1, 2, 0], sus4: [-1, 0, 2, 2, 3, 0],
+  sus2: [-1, 0, 2, 2, 0, 0], add9: [-1, 0, 2, 4, 2, 0],
 };
 
 /**
@@ -59,7 +70,7 @@ export function chordShape(chord) {
   let a = mod12(chord.root - 9); // 根音在 A 弦的琴格
   if (r === 0) r = 12;
   if (a === 0) a = 12;
-  const useE = r <= a;
+  const useE = r <= a && E_SHAPE[chord.type] !== undefined; // sus2、add9 只有 A 型封閉按法
   const base = useE ? r : a;
   const tpl = (useE ? E_SHAPE : A_SHAPE)[chord.type];
   const frets = tpl.map((o) => (o < 0 ? -1 : o + base));
@@ -67,7 +78,7 @@ export function chordShape(chord) {
   const zeros = tpl.filter((o) => o === 0).length;
   const barre = zeros >= 2 ? base : null;
   // F、Bm 這類低把位橫按是入門門檻；高把位更難一點
-  const difficulty = 3 + (base > 7 ? 0.5 : 0) + (chord.type === 'maj7' && useE ? 0.5 : 0);
+  const difficulty = 3 + (base > 7 ? 0.5 : 0) + ((chord.type === 'maj7' && useE) || chord.type === 'add9' ? 0.5 : 0);
   return { frets, barre, kind: 'barre', difficulty };
 }
 

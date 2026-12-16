@@ -115,7 +115,7 @@ export function estimateTuning(samples, sr, { frameSize = 4096, maxFrames = 120 
  *  - energy：音框 RMS
  *  - flux：頻譜通量（起音強度）
  */
-export function spectralFeatures(samples, sr, { frameSize = 4096, hop = 512, tuning = 0, onProgress } = {}) {
+export function spectralFeatures(samples, sr, { frameSize = 4096, hop = 512, tuning = 0, compress = 100, onProgress } = {}) {
   const fft = getFFT(frameSize);
   const win = hann(frameSize);
   const half = frameSize / 2;
@@ -128,6 +128,7 @@ export function spectralFeatures(samples, sr, { frameSize = 4096, hop = 512, tun
   // 預先計算每個頻率格對應的音級與權重
   const pcOf = new Int8Array(half).fill(-1);
   const bassPcOf = new Int8Array(half).fill(-1);
+  const bassW = new Float32Array(half);
   const wOf = new Float32Array(half);
   for (let k = 1; k < half; k++) {
     const f = (k * sr) / frameSize;
@@ -139,7 +140,10 @@ export function spectralFeatures(samples, sr, { frameSize = 4096, hop = 512, tun
       pcOf[k] = pc;
       wOf[k] = Math.cos(Math.PI * d) ** 2 * 0.5 + 0.5;
     }
-    if (f >= 40 && f <= 250) bassPcOf[k] = pc;
+    if (f >= 40 && f <= 250) {
+      bassPcOf[k] = pc;
+      bassW[k] = (270 - f) / 230; // 越低的音權重越大，讓「最低音」更突出
+    }
   }
 
   const re = new Float64Array(frameSize);
@@ -164,15 +168,16 @@ export function spectralFeatures(samples, sr, { frameSize = 4096, hop = 512, tun
     for (let k = 1; k < half; k++) {
       const mag = Math.hypot(re[k], im[k]) / norm;
       const lm = Math.log1p(100 * mag);
+      const cm = compress === 100 ? lm : Math.log1p(compress * mag); // 色度用的壓縮（越小越不放大弱泛音）
       if (k < fluxMaxBin) {
         const d = lm - prevLog[k];
         if (d > 0) fl += d;
       }
       prevLog[k] = lm;
       const pc = pcOf[k];
-      if (pc >= 0) chroma[cBase + pc] += lm * wOf[k];
+      if (pc >= 0) chroma[cBase + pc] += cm * wOf[k];
       const bpc = bassPcOf[k];
-      if (bpc >= 0) bass[cBase + bpc] += lm;
+      if (bpc >= 0) bass[cBase + bpc] += cm * bassW[k];
     }
     flux[fi] = fi === 0 ? 0 : fl;
     if (onProgress && fi % 200 === 0) onProgress(fi / nFrames);
