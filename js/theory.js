@@ -92,14 +92,48 @@ function pearson(a, b) {
 }
 
 /** 以 Krumhansl–Schmuckler 演算法從 12 維音級分佈判斷調性。 */
-export function detectKey(pcDistribution) {
-  let best = { tonic: 0, mode: 'major', score: -Infinity };
+// 大調音階上的順階和弦：度數 → 是否為小和弦
+const DIATONIC = { 0: false, 2: true, 4: true, 5: false, 7: false, 9: true };
+const MINORISH = new Set(['min', 'm7']);
+
+/** 和弦有多少比例（以拍數計）是某大調的順階和弦（屬七、掛留、add9 視為大和弦家族）。 */
+function chordFit(chords, majorTonic) {
+  let fit = 0; let total = 0;
+  for (const c of chords) {
+    if (!c) continue;
+    total++;
+    const deg = mod12(c.root - majorTonic);
+    if (deg in DIATONIC && DIATONIC[deg] === MINORISH.has(c.type)) fit++;
+    else if (deg in DIATONIC && (c.type === 'sus4' || c.type === 'sus2')) fit++;
+  }
+  return total ? fit / total : 0;
+}
+
+/**
+ * Krumhansl–Schmuckler 調性偵測。
+ * chords（可省略）：逐拍和弦 [{root, type}|null]。分數接近的候選調（差距 < 0.1）中，
+ * 選順階和弦覆蓋率最高的——吉他開放和弦的泛音常讓色度偏向屬調（例如 G 大調被判成 D 大調）。
+ */
+export function detectKey(pcDistribution, chords = null) {
+  const cands = [];
   for (let t = 0; t < 12; t++) {
     const rotated = Array.from({ length: 12 }, (_, i) => pcDistribution[mod12(i + t)]);
-    const maj = pearson(rotated, MAJOR_PROFILE);
-    const min = pearson(rotated, MINOR_PROFILE);
-    if (maj > best.score) best = { tonic: t, mode: 'major', score: maj };
-    if (min > best.score) best = { tonic: t, mode: 'minor', score: min };
+    cands.push({ tonic: t, mode: 'major', score: pearson(rotated, MAJOR_PROFILE) });
+    cands.push({ tonic: t, mode: 'minor', score: pearson(rotated, MINOR_PROFILE) });
+  }
+  cands.sort((a, b) => b.score - a.score);
+  let best = cands[0];
+  if (chords && chords.some(Boolean)) {
+    const relMajor = (k) => (k.mode === 'major' ? k.tonic : mod12(k.tonic + 3));
+    const bestFit = chordFit(chords, relMajor(best));
+    for (const k of cands) {
+      if (k.score < cands[0].score - 0.1) break;
+      if (chordFit(chords, relMajor(k)) > bestFit + 0.1) {
+        // 換到另一組順階和弦時，在那組裡仍以分數最高的大／小調為準
+        best = cands.find((c) => relMajor(c) === relMajor(k));
+        break;
+      }
+    }
   }
   return best;
 }

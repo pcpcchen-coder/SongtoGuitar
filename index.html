@@ -32,6 +32,10 @@
           <div id="file-name" class="file-name"></div>
         </div>
         <input id="file" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac" hidden>
+        <div class="demo-row">
+          <button id="demo" type="button">🎵 沒有音檔？載入範例歌曲</button>
+          <span class="hint">一段原創的木吉他刷奏＋主旋律（G 大調，約 45 秒），在瀏覽器裡即時合成，不用下載</span>
+        </div>
       </div>
 
       <div id="panel-live" role="tabpanel" aria-labelledby="tab-live" hidden>
@@ -130,6 +134,19 @@
     <section id="results" hidden>
       <section class="card">
         <h2>2. 分析結果</h2>
+        <div id="demo-tips" class="demo-tips" hidden>
+          <b>🎵 這是範例歌曲</b>。原曲的和弦（標準答案，原調、不夾 Capo）：
+          <div id="demo-answer" class="demo-answer"></div>
+          自動辨識不會 100% 正確——對照看看哪幾拍不一樣（例如 Dsus4 與 Gsus2 的組成音完全相同），正好練習修正。可以試試：
+          <ul>
+            <li>按 ▶ 播放，和弦譜會跟著亮起來；點任一小節從那裡開始播</li>
+            <li>換「Capo」或「移調」，和弦譜、和弦圖、TAB、口琴簡譜會一起更新</li>
+            <li>打開「編輯模式」點一拍，看候選和弦並修改</li>
+            <li>到上方「⚙️ 和弦辨識設定」選「初學者」，七和弦、add9 會簡化成三和弦</li>
+            <li>往下看「旋律 TAB」與「口琴簡譜」（可換口琴種類與調），最後下載文字譜或列印</li>
+            <li>想試「🎧 邊聽邊扒譜」：用另一台裝置播放這段範例（右鍵播放器可另存），讓這邊用麥克風聽</li>
+          </ul>
+        </div>
         <div class="summary">
           <div><span>調性</span><b id="sum-key"></b></div>
           <div><span>速度 BPM</span><b id="sum-bpm"></b></div>
